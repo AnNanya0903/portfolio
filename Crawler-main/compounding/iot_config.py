@@ -48,6 +48,11 @@ def batch_end_sustain_s() -> int:
     return _int("IOT_SEG_BATCH_END_SUSTAIN_S", 120)
 
 
+def min_spike_gap_s() -> int:
+    """A surge this soon after a loading spike is part of the same batch (a dip, then the rubber re-gripping)."""
+    return _int("IOT_SEG_MIN_SPIKE_GAP_S", 780)
+
+
 def min_state_s() -> int:
     """IDLE/OFF flickers shorter than this are absorbed into the state around them."""
     return _int("IOT_SEG_MIN_STATE_S", 60)
@@ -105,6 +110,29 @@ def dip_below_a() -> float:
 def standard_min_batches() -> int:
     """A compound needs this many normal batches before its standard is built (30 recommended)."""
     return _int("IOT_STANDARD_MIN_BATCHES", 15)
+
+
+def standard_lookback_days() -> int:
+    """A standard uses batches up to this many days older than the compound's newest one."""
+    return _int("STANDARD_LOOKBACK_DAYS", 60)
+
+
+def link_min_overlap() -> float:
+    """A log entry and a batch belong together when they share at least this much of the shorter of the two."""
+    return _number("IOT_LOG_LINK_MIN_OVERLAP", 0.5)
+
+
+def duplicate_overlap() -> float:
+    """Two entries of one compound overlapping more than this (shared / combined time) are duplicates."""
+    return _number("IOT_LOG_DUPLICATE_OVERLAP", 0.8)
+
+
+def catchup_since() -> str:
+    return str(getattr(settings, "IOT_BACKFILL_SINCE", "") or "2026-11-27")
+
+
+def catchup_max_days() -> int:
+    return _int("IOT_CATCHUP_MAX_DAYS", 2)
 
 
 def standard_percentiles() -> tuple[float, float]:

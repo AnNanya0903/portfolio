@@ -16,25 +16,17 @@ from .models import IST_TIMEZONE, CompoundingIoTRun, DetectedBatch, MachineSegme
 
 RESULT_LABELS = dict(DetectedBatch.RESULT_CHOICES)
 RESULT_TONES = {
-    DetectedBatch.RESULT_OK: "success",
-    DetectedBatch.RESULT_VARIATION: "warning",
-    DetectedBatch.RESULT_MAJOR: "danger",
+    DetectedBatch.RESULT_MATCHED: "success",
+    DetectedBatch.RESULT_NOT_MATCHED: "danger",
     DetectedBatch.RESULT_NO_STANDARD: "secondary",
     "": "secondary",
 }
-# Line colours on the overlay chart: OK grey-green, Variation amber, Major red.
-# One colour per batch on the overlay chart (no amber or red: those mean variation / major variation).
+NOT_MATCHED_COLOUR = "#dc3545"
+# One colour per batch on the overlay chart (no red: that means not matched).
 BATCH_PALETTE = [
     "#0d6efd", "#198754", "#6f42c1", "#0dcaf0", "#d63384", "#795548", "#20c997", "#3949ab",
     "#9e9d24", "#00838f", "#8e24aa", "#546e7a",
 ]
-RESULT_COLOURS = {
-    DetectedBatch.RESULT_OK: "#6c9a7b",
-    DetectedBatch.RESULT_VARIATION: "#f0a500",
-    DetectedBatch.RESULT_MAJOR: "#dc3545",
-    DetectedBatch.RESULT_NO_STANDARD: "#8a94a6",
-    "": "#8a94a6",
-}
 # Compound colours on the day timeline, in order of first appearance.
 COMPOUND_PALETTE = ["#0d6efd", "#6f42c1", "#20c997", "#d63384", "#fd7e14", "#0dcaf0", "#198754", "#6610f2"]
 STATE_COLOURS = {
@@ -81,6 +73,7 @@ def batch_row(batch: DetectedBatch, number: int) -> Dict[str, Any]:
         ),
         "tone": "info" if batch.is_open else RESULT_TONES.get(batch.result, "secondary"),
         "reasons": batch.reasons or [],
+        "looks_like": batch.looks_like,
         "excluded": batch.excluded,
     }
 
@@ -95,7 +88,7 @@ def build_day(machine_id: str, day: date) -> Dict[str, Any]:
             "logged": bool(batch.compound_code),
             "rows": [],
             "lines": [],
-            "counts": {DetectedBatch.RESULT_OK: 0, DetectedBatch.RESULT_VARIATION: 0, DetectedBatch.RESULT_MAJOR: 0},
+            "counts": {DetectedBatch.RESULT_MATCHED: 0, DetectedBatch.RESULT_NOT_MATCHED: 0},
             "minutes": [],
             "kwh": [],
         })
@@ -116,8 +109,8 @@ def build_day(machine_id: str, day: date) -> Dict[str, Any]:
                 "curve": batch.curve,
                 "result": row["result"],
                 "colour": (
-                    RESULT_COLOURS[batch.result]
-                    if batch.result in (DetectedBatch.RESULT_VARIATION, DetectedBatch.RESULT_MAJOR)
+                    NOT_MATCHED_COLOUR
+                    if batch.result == DetectedBatch.RESULT_NOT_MATCHED
                     else BATCH_PALETTE[len(section["lines"]) % len(BATCH_PALETTE)]
                 ),
             })
@@ -146,7 +139,7 @@ def build_day(machine_id: str, day: date) -> Dict[str, Any]:
         "day": day,
         "batches": batches,
         "total": total,
-        "variations": sum(1 for batch in batches if batch.result in (DetectedBatch.RESULT_VARIATION, DetectedBatch.RESULT_MAJOR)),
+        "not_matched": sum(1 for batch in batches if batch.result == DetectedBatch.RESULT_NOT_MATCHED),
         "sections": list(sections.values()),
         "timeline": timeline(machine_id, day, {name: section["colour"] for name, section in sections.items()}),
     }
@@ -240,12 +233,12 @@ def report_csv(day_data: Dict[str, Any]) -> str:
     writer = csv.writer(output)
     writer.writerow([f"Batch variation report {day_data['day'].isoformat()}"])
     writer.writerow([])
-    writer.writerow(["Compound", "Batches", "OK", "Variation", "Major variation", "Avg min", "Avg kWh", "Standard"])
+    writer.writerow(["Compound", "Batches", "Matched", "Not matched", "Avg min", "Avg kWh", "Standard"])
     for section in day_data["sections"]:
         counts = section["counts"]
         standard = section["standard"]
         writer.writerow([
-            section["compound"], section["batch_count"], counts["ok"], counts["variation"], counts["major"],
+            section["compound"], section["batch_count"], counts["matched"], counts["not_matched"],
             section["avg_minutes"] if section["avg_minutes"] is not None else "",
             section["avg_kwh"] if section["avg_kwh"] is not None else "",
             f"v{standard.version}" if standard else f"not ready ({section['ready_count']}/{section['needed']})",
@@ -277,20 +270,20 @@ def report_pdf(day_data: Dict[str, Any], machine_id: str) -> bytes:
     pdf.set_font("Helvetica", "B", 15)
     pdf.cell(0, 9, text(f"Batch variation report - {day_data['day']:%d %b %Y}"), new_x="LMARGIN", new_y="NEXT")
     pdf.set_font("Helvetica", "", 10)
-    pdf.cell(0, 6, text(f"Machine {machine_id} - {day_data['total']} batches, {day_data['variations']} with a variation"),
+    pdf.cell(0, 6, text(f"Machine {machine_id} - {day_data['total']} batches, {day_data['not_matched']} not matched"),
              new_x="LMARGIN", new_y="NEXT")
     pdf.ln(3)
 
     pdf.set_font("Helvetica", "B", 10)
-    widths = [44, 18, 14, 20, 24, 18, 18, 30]
-    for header, width in zip(["Compound", "Batches", "OK", "Variation", "Major", "Avg min", "Avg kWh", "Standard"], widths):
+    widths = [50, 20, 20, 26, 20, 20, 30]
+    for header, width in zip(["Compound", "Batches", "Matched", "Not matched", "Avg min", "Avg kWh", "Standard"], widths):
         pdf.cell(width, 7, header, border=1)
     pdf.ln()
     pdf.set_font("Helvetica", "", 10)
     for section in day_data["sections"]:
         counts = section["counts"]
         standard = section["standard"]
-        values = [section["compound"], section["batch_count"], counts["ok"], counts["variation"], counts["major"],
+        values = [section["compound"], section["batch_count"], counts["matched"], counts["not_matched"],
                   section["avg_minutes"] if section["avg_minutes"] is not None else "-",
                   section["avg_kwh"] if section["avg_kwh"] is not None else "-",
                   f"v{standard.version}" if standard else f"not ready {section['ready_count']}/{section['needed']}"]
@@ -322,11 +315,11 @@ def end_of_day_summary(day_data: Dict[str, Any]) -> List[str]:
         counts = section["counts"]
         lines.append(
             f"{section['compound']}: {section['batch_count']} batches "
-            f"({counts['ok']} OK, {counts['variation']} variation, {counts['major']} major)."
+            f"({counts['matched']} matched, {counts['not_matched']} not matched)."
         )
     for section in day_data["sections"]:
         for row in section["rows"]:
-            if row["result"] in (DetectedBatch.RESULT_VARIATION, DetectedBatch.RESULT_MAJOR):
+            if row["result"] == DetectedBatch.RESULT_NOT_MATCHED:
                 lines.append(f"#{row['number']} {row['compound']} {row['start']}–{row['end']}: "
                              f"{row['result_label']} - {'; '.join(row['reasons'])}")
     return lines
@@ -340,7 +333,7 @@ def summary_facts(machine_id: str, day: date) -> List[str]:
     """The day's computed numbers for the AI summary: per compound, then every variation batch with its
     numbers and reasons. The results here are final; the AI only explains them."""
     data = build_day(machine_id, day)
-    lines = [f"Date {day.isoformat()}: {data['total']} batches, {data['variations']} with a variation."]
+    lines = [f"Date {day.isoformat()}: {data['total']} batches, {data['not_matched']} not matched."]
     for section in data["sections"]:
         counts = section["counts"]
         standard = section["standard"]
@@ -348,15 +341,15 @@ def summary_facts(machine_id: str, day: date) -> List[str]:
                else f"standard not ready ({section['ready_count']}/{section['needed']})" if section["logged"]
                else "not logged by the operator")
         lines.append(
-            f"{section['compound']}: {section['batch_count']} batches; {counts['ok']} OK, {counts['variation']} "
-            f"Variation, {counts['major']} Major variation; avg {section['avg_minutes']} min, "
+            f"{section['compound']}: {section['batch_count']} batches; {counts['matched']} Matched, "
+            f"{counts['not_matched']} Not matched; avg {section['avg_minutes']} min, "
             f"{section['avg_kwh']} kWh; {std}."
         )
     for section in data["sections"]:
         standard = section["standard"]
         stats = (standard.stats or {}) if standard else {}
         for row in section["rows"]:
-            if row["result"] not in (DetectedBatch.RESULT_VARIATION, DetectedBatch.RESULT_MAJOR):
+            if row["result"] != DetectedBatch.RESULT_NOT_MATCHED:
                 continue
             batch = row["batch"]
             parts = [f"{row['minutes']} min", f"{row['kwh']} kWh" if row["kwh"] is not None else "",

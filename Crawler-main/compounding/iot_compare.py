@@ -2,11 +2,10 @@
 
     match_pct   share of the batch's curve (from load_ts) inside the standard band
     deviations  duration, energy, loading peak, time to peak, steady current vs the standard median
-    result      OK:              match_pct >= 85 and every value inside its allowed range
-                Variation:       match_pct 70-85, or any value outside its range
-                Major variation: match_pct < 70, or energy / duration off by more than 20 %
-    reasons     e.g. "Mixing 4 min longer than standard", "Energy +18 %", "Loading peak 2 min late",
-                "Steady current 8 A low", "Outside band 6-9 min", "Looks like AG-FRC 70, check compound selection"
+    result      Matched:     match_pct >= 85 and duration and energy inside their allowed ranges
+                Not matched: otherwise, with at most two reasons
+                No standard yet: the compound has no standard
+    looks_like  another compound's standard fits much better ("check compound selection")
 
 All of this is arithmetic on stored numbers; the AI summary only puts it into words.
 """
@@ -79,6 +78,9 @@ def reset(batch: DetectedBatch) -> None:
     batch.looks_like = ""
 
 
+MAX_REASONS = 2
+
+
 def evaluate(batch: DetectedBatch, standard: StandardCurve) -> None:
     """Fill the comparison fields of `batch` against `standard` (does not save)."""
     stats = standard.stats or {}
@@ -108,7 +110,7 @@ def evaluate(batch: DetectedBatch, standard: StandardCurve) -> None:
         if _outside(batch.time_to_peak_s, stats.get("time_to_peak_s")):
             word = "late" if batch.peak_time_dev_s > 0 else "early"
             out_of_range.append((abs(batch.peak_time_dev_s) / 60,
-                                 f"Loading peak {_minutes(batch.peak_time_dev_s)} {word}"))
+                                 f"Loading spike {_minutes(batch.peak_time_dev_s)} {word}"))
     if batch.peak_current is not None and median("peak_current") is not None:
         batch.peak_dev_a = round(batch.peak_current - median("peak_current"), 1)
         if _outside(batch.peak_current, stats.get("peak_current")):
@@ -120,23 +122,23 @@ def evaluate(batch: DetectedBatch, standard: StandardCurve) -> None:
             word = "high" if batch.steady_dev_a > 0 else "low"
             out_of_range.append((abs(batch.steady_dev_a) / 4, f"Steady current {abs(batch.steady_dev_a):.0f} A {word}"))
 
-    major_dev = iot_config.major_deviation_pct()
-    major = (
-        batch.match_pct < iot_config.major_match_pct()
-        or abs(batch.energy_dev_pct or 0) > major_dev
-        or abs(batch.duration_dev_pct or 0) > major_dev
+    # Matched: the curve fits the band and the duration and energy are within range.
+    values_ok = not (
+        _outside(batch.duration_s, stats.get("duration_s")) or _outside(batch.energy_kwh, stats.get("energy_kwh"))
     )
-    if major:
-        batch.result = DetectedBatch.RESULT_MAJOR
-    elif batch.match_pct < iot_config.ok_match_pct() or out_of_range:
-        batch.result = DetectedBatch.RESULT_VARIATION
-    else:
-        batch.result = DetectedBatch.RESULT_OK
-
-    reasons = [text for _severity, text in sorted(out_of_range, key=lambda item: item[0], reverse=True)]
-    longest = sorted(sections, key=lambda section: section[1] - section[0], reverse=True)[:2]
-    reasons += [_section_text(section) for section in sorted(longest)]
-    batch.reasons = reasons
+    matched = batch.match_pct >= iot_config.ok_match_pct() and values_ok
+    batch.result = DetectedBatch.RESULT_MATCHED if matched else DetectedBatch.RESULT_NOT_MATCHED
+    if matched:
+        batch.reasons = []
+        return
+    # Duration and energy reasons first, as they decide the result; then the biggest other deviation.
+    ranked = sorted(
+        out_of_range, key=lambda item: (item[1].startswith(("Mixing", "Energy")), item[0]), reverse=True
+    )
+    reasons = [text for _severity, text in ranked]
+    longest = sorted(sections, key=lambda section: section[1] - section[0], reverse=True)
+    reasons += [_section_text(section) for section in longest]
+    batch.reasons = reasons[:MAX_REASONS]
 
 
 def pattern_check(batch: DetectedBatch, own_match: Optional[float]) -> str:
@@ -178,8 +180,7 @@ def compare_batch(batch: DetectedBatch, *, save: bool = True) -> DetectedBatch:
     if not batch.is_open and not batch.is_partial and batch.curve:
         looks_like = pattern_check(batch, batch.match_pct)
         if looks_like:
-            batch.looks_like = looks_like
-            batch.reasons = batch.reasons + [f"Looks like {looks_like}, check compound selection"]
+            batch.looks_like = looks_like  # shown as a warning beside the result, not counted as a reason
     if save:
         batch.save(update_fields=COMPARE_FIELDS)
     return batch

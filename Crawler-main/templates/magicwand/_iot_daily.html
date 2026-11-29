@@ -4,7 +4,7 @@
     <div class="border rounded-3 p-3 h-100">
       <div class="text-uppercase text-muted small fw-semibold mb-1">Batches</div>
       <div class="fs-3 fw-bold">{{ daily.total }}</div>
-      <div class="small text-muted">{{ daily.variations }} with a variation</div>
+      <div class="small text-muted">{{ daily.not_matched }} not matched</div>
     </div>
   </div>
   {% for section in daily.sections %}
@@ -13,9 +13,10 @@
       <div class="text-uppercase text-muted small fw-semibold mb-1 text-truncate" title="{{ section.compound }}">{{ section.compound }}</div>
       <div class="fs-4 fw-bold">{{ section.batch_count }} <span class="fs-6 fw-normal text-muted">batch{{ section.batch_count|pluralize:"es" }}</span></div>
       <div class="d-flex flex-wrap gap-1 my-1">
-        <span class="badge text-bg-success">{{ section.counts.ok }} OK</span>
-        <span class="badge text-bg-warning">{{ section.counts.variation }} Variation</span>
-        <span class="badge text-bg-danger">{{ section.counts.major }} Major</span>
+        {% if section.standard %}
+        <span class="badge text-bg-success">{{ section.counts.matched }} Matched</span>
+        <span class="badge text-bg-danger">{{ section.counts.not_matched }} Not matched</span>
+        {% else %}<span class="badge text-bg-secondary">No standard yet</span>{% endif %}
       </div>
       <div class="small text-muted">{% if section.avg_minutes is not None %}avg {{ section.avg_minutes|floatformat:1 }} min{% endif %}{% if section.avg_kwh is not None %} · {{ section.avg_kwh|floatformat:1 }} kWh{% endif %}</div>
     </div>
@@ -30,14 +31,14 @@
     {% for piece in daily.timeline.pieces %}
     {% if piece.batch_id %}<a href="{% url 'compounding:iot_detected_batch' piece.batch_id %}"{% else %}<span{% endif %}
       class="position-absolute top-0 h-100 d-block" title="{{ piece.title }}"
-      style="left: {{ piece.left }}%; width: {{ piece.width }}%; background: {{ piece.colour }};{% if piece.result == 'major' %} box-shadow: inset 0 -5px 0 #dc3545;{% elif piece.result == 'variation' %} box-shadow: inset 0 -5px 0 #f0a500;{% endif %}">{% if piece.batch_id %}</a>{% else %}</span>{% endif %}
+      style="left: {{ piece.left }}%; width: {{ piece.width }}%; background: {{ piece.colour }};{% if piece.result == 'not_matched' %} box-shadow: inset 0 -5px 0 #dc3545;{% endif %}">{% if piece.batch_id %}</a>{% else %}</span>{% endif %}
     {% endfor %}
   </div>
   <div class="d-flex flex-wrap gap-3 small text-muted mt-1">
     <span><span class="d-inline-block align-middle rounded-1" style="width:12px;height:12px;background:#343a40"></span> Off</span>
     <span><span class="d-inline-block align-middle rounded-1 border" style="width:12px;height:12px;background:#ced4da"></span> Idle</span>
     {% for section in daily.sections %}<span><span class="d-inline-block align-middle rounded-1" style="width:12px;height:12px;background:{{ section.colour }}"></span> {{ section.compound }}</span>{% endfor %}
-    <span>Underline: <span class="text-warning fw-semibold">variation</span> / <span class="text-danger fw-semibold">major</span></span>
+    <span>Underline: <span class="text-danger fw-semibold">not matched</span></span>
   </div>
 </div>
 {% endif %}
@@ -47,7 +48,7 @@
   <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-2">
     <h4 class="h6 fw-bold mb-0"><span class="d-inline-block rounded-1 me-1 align-middle" style="width:12px;height:12px;background:{{ section.colour }}"></span>{{ section.compound }}</h4>
     <span class="small text-muted">
-      {% if not section.logged %}No operator entry overlapped these batches
+      {% if not section.logged %}No compound yet · <a href="{% url 'compounding:iot_assign' %}?date={{ daily_date }}">Assign compounds</a>
       {% elif section.standard %}Standard v{{ section.standard.version }} · {{ section.standard.built_from_n }} batches · band 5th–95th percentile
       {% else %}Standard not ready ({{ section.ready_count }}/{{ section.needed }}){% endif %}
     </span>
@@ -68,7 +69,7 @@
           <td class="text-end">{% if row.kwh is not None %}{{ row.kwh|floatformat:1 }}{% else %}–{% endif %}</td>
           <td class="text-end">{% if row.match_pct is not None %}{{ row.match_pct|floatformat:0 }}{% else %}–{% endif %}</td>
           <td><span class="badge text-bg-{{ row.tone }}">{{ row.result_label }}</span>{% if row.excluded %} <span class="badge text-bg-light border" title="Left out of the standard">excluded</span>{% endif %}</td>
-          <td class="small">{{ row.reasons|join:"; " }}</td>
+          <td class="small">{{ row.reasons|join:"; " }}{% if row.looks_like %}<div class="text-danger">Looks like {{ row.looks_like }}, check compound selection</div>{% endif %}</td>
         </tr>
         {% endfor %}
       </tbody>

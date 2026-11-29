@@ -202,7 +202,8 @@ class OperatorEntryLinkTests(TestCase):
         # The mis-tapped 1-2 min entry now carries the machine's times.
         self.assertEqual(self.batches[2].log_run.started_at, self.batches[2].start_at)
         self.assertEqual(self.batches[2].log_run.source, "corrected")
-        self.assertEqual(self.batches[4].compound_code, "AG-FRC 70")
+        # 12:39-12:53 shares under half of the 12:24-12:44 batch, so it is not linked.
+        self.assertEqual(self.batches[4].compound_code, "")
         self.assertEqual(self.batches[1].compound_code, "")
         self.assertEqual(self.batches[1].compound_label, "Not logged")
 

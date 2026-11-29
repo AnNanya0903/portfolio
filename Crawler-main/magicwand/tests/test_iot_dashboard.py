@@ -693,7 +693,7 @@ class IoTHistoryPayloadTests(TestCase):
     def test_past_date_opens_the_chart_on_that_day(self) -> None:
         response = self.client.get(reverse("compounding:iot_dashboard"), {"date": "2026-11-20"})
         # escapejs writes the hyphens as \u002D.
-        self.assertContains(response, r'const initialRangeDay = "2026\u002D11\u002D20";')
+        self.assertContains(response, r'const iotPastDay = "2026\u002D11\u002D20";')
 
 
 class IoTIngestTests(TestCase):

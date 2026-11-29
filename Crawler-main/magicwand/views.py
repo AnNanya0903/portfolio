@@ -625,7 +625,9 @@ def _fetch_iot_dashboard_data(
     # first (throttled), then answer from the store whenever it covers the requested view.
     from compounding import iot_samples
 
-    iot_samples.sync_recent(public_machine_id)
+    # A finished range cannot gain new samples from a sync, so past days skip the bridge call.
+    if not (end_ts is not None and end_ts < (time.time() - 3600) * 1000):
+        iot_samples.sync_recent(public_machine_id)
     try:
         stored = _iot_dashboard_data_from_store(public_machine_id, limit, start_ts, end_ts, max_points, since_ts)
     except DatabaseError:
@@ -1029,7 +1031,7 @@ def _build_iot_summary_prompt(data: Dict[str, Any], production_run: Optional[Dic
         "When production context is provided, use it to explain the compound produced, stock quality, and any note-based caveats together with the telemetry.\n"
         "If the evidence is weak, say 'likely' or 'possibly'. Keep the answer concise and practical.\n\n"
         "The 'Day batches' facts were computed from the stored samples and each compound's standard. Their RESULT "
-        "(OK / Variation / Major variation) is final: never change it, re-judge it or estimate numbers that are not "
+        "(Matched / Not matched / No standard yet) is final: never change it, re-judge it or estimate numbers that are not "
         "given. Only explain, in plain language, what the numbers and reasons mean.\n\n"
         "Return exactly these sections:\n"
         "Current state:\n"
@@ -1256,6 +1258,13 @@ def iot_dashboard_data(request):
         maximum=getattr(settings, "IOT_HISTORY_API_MAX_POINTS_LIMIT", 2500),
     )
     since_ts = _coerce_iot_timestamp(request.GET.get("sinceTs"))
+    # A finished range does not change: keep its answer for ten minutes instead of re-reading every sample.
+    cache_key = None
+    if end_ts is not None and since_ts is None and end_ts < (time.time() - 3600) * 1000:
+        cache_key = f"magicwand:iot:history:{machine_id}:{start_ts}:{end_ts}:{limit}:{max_points}"
+        cached = cache.get(cache_key)
+        if cached is not None:
+            return JsonResponse(cached)
     try:
         data = _fetch_iot_dashboard_data(
             machine_id,
@@ -1267,6 +1276,8 @@ def iot_dashboard_data(request):
         )
         # While a batch runs: its compound's standard band and an early warning, for the live chart.
         data["liveBatch"] = None if has_time_range else _iot_live_batch(_iot_public_machine_id(machine_id) or machine_id)
+        if cache_key and data.get("history"):
+            cache.set(cache_key, data, timeout=600)
         return JsonResponse(data)
     except IoTDashboardFetchError as exc:
         return JsonResponse({"ok": False, "error": str(exc), "machineId": machine_id}, status=exc.status_code)

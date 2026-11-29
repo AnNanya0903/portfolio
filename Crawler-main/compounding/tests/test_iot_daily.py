@@ -31,7 +31,7 @@ ENTRIES = (
     ("AG-7020", "11:19", "11:34"),
     ("AG-7020", "11:55", "11:57"),
     ("AG-7020", "11:58", "12:13"),
-    ("AG-FRC 70", "12:39", "12:53"),
+    ("AG-FRC 70", "12:30", "12:44"),
     ("AG-FRC 70", "13:15", "13:36"),
     ("AG-FRC 70", "13:38", "13:57"),
     ("AG-FRC 70", "13:58", "14:19"),
@@ -79,7 +79,7 @@ class DailyViewTests(TestCase):
             self.assertGreaterEqual(row["minutes"], 19)
             self.assertLessEqual(row["minutes"], 22)
         self.assertEqual(sum(ag["counts"].values()), 4)
-        self.assertEqual(ag["counts"]["ok"], 4, [row["reasons"] for row in ag["rows"]])
+        self.assertEqual(ag["counts"]["matched"], 4, [row["reasons"] for row in ag["rows"]])
         self.assertTrue(ag["chart"]["standard"])
         self.assertEqual(len(ag["chart"]["lines"]), 4)
 
@@ -104,7 +104,7 @@ class DailyViewTests(TestCase):
 
     def test_reports(self) -> None:
         csv_text = iot_daily.report_csv(self.day)
-        self.assertIn("AG-7020,4,4,0,0", csv_text)
+        self.assertIn("AG-7020,4,4,0", csv_text)
         self.assertIn("AG-FRC 70,4", csv_text)
         pdf = iot_daily.report_pdf(self.day, MACHINE)
         self.assertTrue(pdf.startswith(b"%PDF"))
@@ -148,11 +148,11 @@ class DailyViewTests(TestCase):
 
     def test_major_variation_shows_in_its_section(self) -> None:
         heavy = make_detected_batch(ag7020, "15:00", "15:15:30", compound="AG-7020", scale=1.21)
-        self.assertEqual(heavy.result, DetectedBatch.RESULT_MAJOR)
+        self.assertEqual(heavy.result, DetectedBatch.RESULT_NOT_MATCHED)
         section = next(s for s in iot_daily.build_day(MACHINE, DAY)["sections"] if s["compound"] == "AG-7020")
-        self.assertEqual(section["counts"]["major"], 1)
+        self.assertEqual(section["counts"]["not_matched"], 1)
         line = next(line for line in section["chart"]["lines"] if line["id"] == heavy.pk)
-        self.assertEqual(line["colour"], iot_daily.RESULT_COLOURS["major"])
+        self.assertEqual(line["colour"], iot_daily.NOT_MATCHED_COLOUR)
 
 
 @override_settings(**SETTINGS)
@@ -223,10 +223,10 @@ class AiSummaryFactsTests(TestCase):
 
     def test_facts_carry_numbers_results_and_reasons(self) -> None:
         facts = iot_daily.summary_facts(MACHINE, DAY)
-        self.assertTrue(facts[0].startswith("Date 2026-11-27: 2 batches, 1 with a variation"))
-        self.assertIn("AG-7020: 2 batches; 1 OK, 0 Variation, 1 Major variation", facts[1])
+        self.assertTrue(facts[0].startswith("Date 2026-11-27: 2 batches, 1 not matched"))
+        self.assertIn("AG-7020: 2 batches; 1 Matched, 1 Not matched", facts[1])
         variation = facts[2]
-        self.assertIn("RESULT Major variation", variation)
+        self.assertIn("RESULT Not matched", variation)
         self.assertIn(self.heavy.reasons[0], variation)
 
     def test_prompt_marks_the_results_as_final(self) -> None:
@@ -235,5 +235,5 @@ class AiSummaryFactsTests(TestCase):
         data = {"machineId": MACHINE, "latest": None, "history": [], "dayFacts": iot_daily.summary_facts(MACHINE, DAY)}
         prompt = _build_iot_summary_prompt(data)
         self.assertIn("is final: never change it", prompt)
-        self.assertIn("RESULT Major variation", prompt)
+        self.assertIn("RESULT Not matched", prompt)
         self.assertIn("Day and variations:", _build_iot_fallback_summary(data))

@@ -436,6 +436,7 @@
         </script>
 
         <div id="iot-live-warning" class="alert alert-danger d-none mb-2" role="alert"></div>
+        <button type="button" id="iot-retry" class="btn btn-sm btn-outline-danger d-none mb-2">Loading failed. Retry</button>
         <div id="iot-live-note" class="small text-muted mb-2 d-none"></div>
         <div id="iot-chart-shell" class="iot-chart-shell">
         <div class="card shadow-sm border-0">
@@ -623,7 +624,12 @@
   let liveWindowMs = 0;
   let latestSignalRows = [];
   let pollTimer = null;
-  let fetchInFlight = false;
+  // Only the newest request may draw: a new one aborts the old and late answers are ignored.
+  let requestSeq = 0;
+  let requestAbort = null;
+  const requestTimeoutMs = 30000;
+  // A past ?date= page shows that day once and never polls.
+  const iotPastDay = "{{ iot_range_date|default:''|escapejs }}";
   let hasFetchedOnce = false;
   let currentHistoryLimit = 900;
   let interactiveChart = null;
@@ -1549,7 +1555,22 @@
     chartCanvas.style.cursor = "grab";
   }
 
+  function shouldPollLive() {
+    return !iotPastDay && !selectedRange;
+  }
+
+  function stopPolling() {
+    if (pollTimer !== null) {
+      window.clearTimeout(pollTimer);
+      pollTimer = null;
+    }
+  }
+
   function returnChartToLive() {
+    if (iotPastDay) {
+      showPastDay();
+      return;
+    }
     selectedRange = null;
     clearSelectedRangeInputs();
     setChartViewportMode("live");
@@ -1573,6 +1594,13 @@
     selectedRange = { startTs, endTs };
     setChartViewportMode("live");
     fetchLatestPayload();
+  }
+
+  function showPastDay() {
+    if (!rangeStartInput || !rangeEndInput) return;
+    rangeStartInput.value = `${iotPastDay}T00:00`;
+    rangeEndInput.value = `${iotPastDay}T23:59:59`;
+    applySelectedRange();
   }
 
   function renderRegisterRows(rows) {
@@ -1627,7 +1655,11 @@
     if (pollTimer !== null) {
       window.clearTimeout(pollTimer);
     }
-    pollTimer = window.setTimeout(fetchLatestPayload, delay);
+    if (!shouldPollLive()) {
+      pollTimer = null;
+      return;
+    }
+    pollTimer = window.setTimeout(fetchLatestPayload, document.hidden ? Math.max(delay, 10000) : delay);
   }
 
   function buildSummaryUrl(force = false) {
@@ -1650,15 +1682,18 @@
   }
 
   async function fetchLatestPayload() {
-    if (fetchInFlight) {
-      if (!selectedRange) {
-        scheduleNextPoll();
-      }
-      return;
+    stopPolling();
+    if (requestAbort) {
+      requestAbort.abort();
     }
-
-    fetchInFlight = true;
-    if (!hasFetchedOnce) {
+    const controller = new AbortController();
+    requestAbort = controller;
+    const seq = ++requestSeq;
+    const timeout = window.setTimeout(() => controller.abort(), requestTimeoutMs);
+    if (selectedRange) {
+      setStatus("Loading", "text-bg-secondary");
+      setRangeFeedback("Loading the selected period...", "muted");
+    } else if (!hasFetchedOnce) {
       setStatus("Loading", "text-bg-secondary");
     }
 
@@ -1668,11 +1703,13 @@
         headers: { "Accept": "application/json" },
         cache: "no-store",
         skipGlobalLoader: true,
+        signal: controller.signal,
       });
       if (!response.ok) {
         throw new Error("HTTP " + response.status);
       }
       const data = await response.json();
+      if (seq !== requestSeq) return;
       const freshHistory = Array.isArray(data.history) ? data.history : [];
       if (sinceTs !== null) {
         latestHistory = mergeLiveHistory(freshHistory);
@@ -1709,6 +1746,8 @@
         setRangeFeedback(iotTimeZoneFeedback);
       }
     } catch (error) {
+      if (seq !== requestSeq) return;
+      showRetry();
       setStatus("Error", "text-bg-danger");
       signalsNode.innerHTML = '<tr><td colspan="4" class="text-danger">Failed to fetch payload.</td></tr>';
       registerRowsNode.innerHTML = `<tr><td colspan="3" class="text-danger">Failed to fetch payload: ${error}</td></tr>`;
@@ -1717,13 +1756,33 @@
         setRangeFeedback(error.message || "Failed to load the selected time range.", "danger");
       }
     } finally {
-      fetchInFlight = false;
-      hasFetchedOnce = true;
-      if (!selectedRange) {
+      window.clearTimeout(timeout);
+      if (seq === requestSeq) {
+        hasFetchedOnce = true;
         scheduleNextPoll();
       }
     }
   }
+
+  function showRetry() {
+    const node = document.getElementById("iot-retry");
+    if (node) node.classList.remove("d-none");
+  }
+
+  const retryButton = document.getElementById("iot-retry");
+  if (retryButton) {
+    retryButton.addEventListener("click", () => {
+      retryButton.classList.add("d-none");
+      fetchLatestPayload();
+    });
+  }
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden && shouldPollLive()) fetchLatestPayload();
+  });
+  window.addEventListener("pagehide", () => {
+    stopPolling();
+    if (requestAbort) requestAbort.abort();
+  });
 
   refreshChartModeUI();
   updateRangeButtons();
@@ -1734,6 +1793,11 @@
         return;
       }
       currentHistoryLimit = nextLimit;
+      if (iotPastDay) {
+        updateRangeButtons();
+        showPastDay();
+        return;
+      }
       selectedRange = null;
       clearSelectedRangeInputs();
       setChartViewportMode("live");
@@ -1795,12 +1859,8 @@
     }
   });
 
-  // A past ?date= opens on that whole day (in the dashboard time zone) instead of the live tail.
-  const initialRangeDay = "{{ iot_range_date|default:''|escapejs }}";
-  if (initialRangeDay && rangeStartInput && rangeEndInput) {
-    rangeStartInput.value = `${initialRangeDay}T00:00`;
-    rangeEndInput.value = `${initialRangeDay}T23:59:59`;
-    applySelectedRange();
+  if (iotPastDay) {
+    showPastDay();
   } else {
     fetchLatestPayload();
   }

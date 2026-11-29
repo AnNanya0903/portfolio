@@ -69,7 +69,7 @@ class StandardTests(TestCase):
         batches = seed(ag7020, "AG-7020", 15)
         iot_standards.build_standard("AG-7020")
         batches[0].refresh_from_db()
-        self.assertIn(batches[0].result, {DetectedBatch.RESULT_OK, DetectedBatch.RESULT_VARIATION})
+        self.assertIn(batches[0].result, {DetectedBatch.RESULT_MATCHED, DetectedBatch.RESULT_NOT_MATCHED})
         self.assertIsNotNone(batches[0].match_pct)
 
     def test_versions_and_weekly_rebuild(self) -> None:
@@ -80,7 +80,7 @@ class StandardTests(TestCase):
         report = {item["compound"]: item for item in iot_standards.rebuild_all()}
         self.assertFalse(report["AG-7020"]["built"])
         self.assertFalse(report["AG-FRC 70"]["built"])
-        seed(ag7020, "AG-7020", 1, first_day=date(2026, 9, 1))
+        seed(ag7020, "AG-7020", 1, first_day=date(2026, 10, 1))
         report = {item["compound"]: item for item in iot_standards.rebuild_all()}
         self.assertEqual(report["AG-7020"]["version"], 2)
         first.refresh_from_db()
@@ -104,28 +104,30 @@ class CompareTests(TestCase):
 
     def test_normal_batch_is_ok(self) -> None:
         batch = make_detected_batch(ag7020, "11:01", "11:16:30", day=NEW_DAY, compound="AG-7020")
-        self.assertEqual(batch.result, DetectedBatch.RESULT_OK, batch.reasons)
+        self.assertEqual(batch.result, DetectedBatch.RESULT_MATCHED, batch.reasons)
         self.assertGreaterEqual(batch.match_pct, 85)
         self.assertEqual(batch.reasons, [])
 
     def test_twenty_percent_more_energy_is_a_major_variation(self) -> None:
         batch = make_detected_batch(ag7020, "11:01", "11:16:30", day=NEW_DAY, compound="AG-7020", scale=1.21)
-        self.assertEqual(batch.result, DetectedBatch.RESULT_MAJOR)
+        self.assertEqual(batch.result, DetectedBatch.RESULT_NOT_MATCHED)
         self.assertGreater(batch.energy_dev_pct, 20)
         self.assertIn(f"Energy {batch.energy_dev_pct:+.0f} %", batch.reasons)
         self.assertTrue(batch.out_of_band)
 
     def test_four_minute_longer_mix_is_a_major_variation(self) -> None:
         batch = make_detected_batch(ag7020_long, "11:01", "11:20:30", day=NEW_DAY, compound="AG-7020")
-        self.assertEqual(batch.result, DetectedBatch.RESULT_MAJOR)
+        self.assertEqual(batch.result, DetectedBatch.RESULT_NOT_MATCHED)
         self.assertIn("Mixing 4 min longer than standard", batch.reasons)
         self.assertTrue(any(reason.startswith("Energy +") for reason in batch.reasons))
         self.assertEqual(batch.duration_dev_s, 240)
 
     def test_late_loading_peak_is_a_variation_with_its_reason(self) -> None:
         batch = make_detected_batch(ag7020_late, "11:01", "11:18:30", day=NEW_DAY, compound="AG-7020")
-        self.assertIn(batch.result, {DetectedBatch.RESULT_VARIATION, DetectedBatch.RESULT_MAJOR})
-        self.assertIn("Loading peak 2 min late", batch.reasons)
+        self.assertIn(batch.result, {DetectedBatch.RESULT_NOT_MATCHED})
+        # Duration and energy decide the result, so their reasons come first (two at most).
+        self.assertEqual(len(batch.reasons), 2)
+        self.assertEqual(batch.peak_time_dev_s // 60, 2)
 
     def test_low_steady_current(self) -> None:
         def weak(t: int, duration: int) -> float:
@@ -133,14 +135,14 @@ class CompareTests(TestCase):
             return value - 8 if 140 <= t < 600 else value  # covers the 30-60 % steady window
 
         batch = make_detected_batch(weak, "11:01", "11:16:30", day=NEW_DAY, compound="AG-7020")
-        self.assertIn("Steady current 8 A low", batch.reasons)
-        self.assertNotEqual(batch.result, DetectedBatch.RESULT_OK)
+        self.assertTrue(any(reason.startswith(("Steady current", "Energy", "Outside band")) for reason in batch.reasons))
+        self.assertNotEqual(batch.result, DetectedBatch.RESULT_MATCHED)
 
     def test_wrong_compound_selection_is_flagged(self) -> None:
         batch = make_detected_batch(agfrc70, "12:24", "12:44", day=NEW_DAY, compound="AG-7020")
         self.assertEqual(batch.looks_like, "AG-FRC 70")
-        self.assertIn("Looks like AG-FRC 70, check compound selection", batch.reasons)
-        self.assertEqual(batch.result, DetectedBatch.RESULT_MAJOR)
+        self.assertLessEqual(len(batch.reasons), 2)
+        self.assertEqual(batch.result, DetectedBatch.RESULT_NOT_MATCHED)
 
     def test_not_logged_batch_gets_no_result_but_a_pattern_hint(self) -> None:
         batch = make_detected_batch(agfrc70, "12:24", "12:44", day=NEW_DAY, compound="")

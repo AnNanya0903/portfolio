@@ -27,7 +27,14 @@ cron:
     job_retry_limit: 0
 - description: "IoT: rebuild each compound's standard curve from its normal batches"
   url: /compounding/api/cron/iot-standards/
-  schedule: every monday 06:00
+  schedule: every day 01:00
+  timezone: Asia/Kolkata
+  target: magicwand-backend
+  retry_parameters:
+    job_retry_limit: 0
+- description: "IoT: load and detect past days that have no detected batches yet"
+  url: /compounding/api/cron/iot-catchup/
+  schedule: every day 00:20
   timezone: Asia/Kolkata
   target: magicwand-backend
   retry_parameters:

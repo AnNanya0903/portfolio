@@ -2464,10 +2464,10 @@ def iot_dashboard(request):
             ),
             "iot_time_zone": getattr(settings, "IOT_DASHBOARD_TIME_ZONE", "Asia/Kolkata"),
             "iot_time_zone_label": getattr(settings, "IOT_DASHBOARD_TIME_ZONE", "Asia/Kolkata"),
-            # A past ?date= opens the chart on that whole day; today stays on the live view.
+            # A past ?date= shows that whole day, loaded once; only today's page polls live.
             "iot_range_date": (
                 plan.plan_date.isoformat()
-                if request.GET.get("date") and plan.plan_date != compounding_business_date()
+                if request.GET.get("date") and plan.plan_date < timezone.now().astimezone(IST_TIMEZONE).date()
                 else ""
             ),
         },
@@ -2682,6 +2682,21 @@ def iot_cron_standards(request):
         return JsonResponse({"standards": iot_standards.rebuild_all()})
     except Exception as exc:
         logger.exception("Weekly standard rebuild failed")
+        return JsonResponse({"error": str(exc)})
+
+
+@csrf_exempt
+@require_http_methods(["GET", "POST"])
+def iot_cron_catchup(request):
+    """App Engine cron (nightly): load and detect past days that were never processed."""
+    if request.headers.get("X-Appengine-Cron") != "true":
+        return JsonResponse({"error": "only the scheduler may call this"}, status=403)
+    from . import iot_segments
+
+    try:
+        return JsonResponse({"days": iot_segments.catch_up(_iot_dashboard_machine_id())})
+    except Exception as exc:
+        logger.exception("IoT catch-up failed")
         return JsonResponse({"error": str(exc)})
 
 

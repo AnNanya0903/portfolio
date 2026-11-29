@@ -477,6 +477,7 @@ class StandardCurve(models.Model):
     {"median", "low", "high"}} - the standard value and its allowed range.
     """
 
+    machine_id = models.CharField(max_length=64, blank=True, default="")
     compound_code = models.CharField(max_length=64, db_index=True)
     version = models.PositiveIntegerField()
     built_from_n = models.PositiveIntegerField()
@@ -494,6 +495,10 @@ class StandardCurve(models.Model):
         ordering = ["compound_code", "-version"]
         constraints = [
             models.UniqueConstraint(fields=["compound_code", "version"], name="uniq_standard_version_per_compound"),
+            models.UniqueConstraint(
+                fields=["machine_id", "compound_code"], condition=models.Q(is_active=True),
+                name="uniq_active_standard_per_compound",
+            ),
         ]
 
     def __str__(self) -> str:
@@ -546,15 +551,13 @@ class DetectedBatch(models.Model):
     )
 
     # Comparison with the compound's standard.
-    RESULT_OK = "ok"
-    RESULT_VARIATION = "variation"
-    RESULT_MAJOR = "major"
+    RESULT_MATCHED = "matched"
+    RESULT_NOT_MATCHED = "not_matched"
     RESULT_NO_STANDARD = "no_standard"
     RESULT_CHOICES = [
-        (RESULT_OK, "OK"),
-        (RESULT_VARIATION, "Variation"),
-        (RESULT_MAJOR, "Major variation"),
-        (RESULT_NO_STANDARD, "No standard"),
+        (RESULT_MATCHED, "Matched"),
+        (RESULT_NOT_MATCHED, "Not matched"),
+        (RESULT_NO_STANDARD, "No standard yet"),
     ]
     standard = models.ForeignKey(
         StandardCurve, on_delete=models.SET_NULL, null=True, blank=True, related_name="batches"

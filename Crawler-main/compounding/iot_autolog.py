@@ -128,6 +128,31 @@ def _split(run: Run, covered: List[DetectedBatch]) -> None:
         audit(entry, "split", before)
 
 
+def _mark_duplicates(entries: List[Run], linked: set) -> None:
+    """Of two entries for one compound covering the same time, flag the less useful one."""
+
+    def worth(run: Run):
+        return (run.pk in linked, bool(run.stock_quality), bool(run.crin_id), -run.pk)
+
+    ordered = sorted(entries, key=worth, reverse=True)
+    kept: List[Run] = []
+    for run in ordered:
+        twin = None
+        for other in kept:
+            shared = (min(run.ended_at, other.ended_at) - max(run.started_at, other.started_at)).total_seconds()
+            combined = (max(run.ended_at, other.ended_at) - min(run.started_at, other.started_at)).total_seconds()
+            if other.compound_code == run.compound_code and shared > iot_config.duplicate_overlap() * max(combined, 1):
+                twin = other
+                break
+        if twin is None or run.pk in linked:
+            kept.append(run)
+        elif run.flag != Run.FLAG_DUPLICATE:
+            before = snapshot(run)
+            run.flag = Run.FLAG_DUPLICATE
+            run.save(update_fields=["flag", "updated_at"])
+            audit(run, "duplicate", before)
+
+
 def _apply_machine_times(run: Run, batch: DetectedBatch) -> None:
     if run.started_at == batch.start_at and run.ended_at == batch.end_at and not run.flag:
         return
@@ -209,37 +234,52 @@ def sync_logs(machine_id: str, start: datetime, end: datetime) -> Dict[str, int]
             DetectedBatch.objects.filter(machine_id=machine_id, log_run__isnull=False).values_list("log_run_id", flat=True)
         )
 
-    # 2. One manual entry covering several batches.
-    linked = taken()
-    for run in runs:
-        if run.pk in linked or run.source == Run.SOURCE_AUTO or not run.ended_at:
-            continue
-        covered = [
-            batch for batch in finished
-            if batch.log_run_id is None
-            and _overlap(run, batch) >= iot_config.log_cover_ratio() * max(batch.duration_s, 1)
-        ]
-        if len(covered) > 1:
-            _split(run, covered)
+    # 2. The same compound entered twice: keep one, mark the other.
+    _mark_duplicates([run for run in runs if run.source != Run.SOURCE_AUTO and run.ended_at], taken())
+    candidates = [run for run in runs if run.flag != Run.FLAG_DUPLICATE]
 
-    # 3. One to one, largest overlap first. Running batches take part so an open entry goes to the right one.
-    linked = taken()
-    pairs = sorted(
-        ((_overlap(run, batch), run.pk, batch.pk, run, batch)
-         for run in runs if run.pk not in linked
-         for batch in loggable
-         if batch.log_run_id is None and not (batch.log_suppressed and run.source == Run.SOURCE_AUTO)),
-        key=lambda item: (-item[0], item[1], item[2]),
-    )
-    used_runs: set = set()
-    used_batches: set = set()
-    for seconds, run_id, batch_id, run, batch in pairs:
-        if seconds <= 0 or run_id in used_runs or batch_id in used_batches:
+    def covers(run: Run) -> List[DetectedBatch]:
+        if run.source == Run.SOURCE_AUTO or not run.ended_at:
+            return []
+        return [b for b in finished if _overlap(run, b) >= iot_config.log_cover_ratio() * max(b.duration_s, 1)]
+
+    several = {run.pk: covers(run) for run in candidates if len(covers(run)) > 1}
+
+    def pair(entries: List[Run]) -> None:
+        """One to one, largest overlap first, and only when they share enough of the shorter one."""
+        linked = taken()
+        options = []
+        for run in entries:
+            if run.pk in linked:
+                continue
+            for batch in loggable:
+                if batch.log_run_id is not None or (batch.log_suppressed and run.source == Run.SOURCE_AUTO):
+                    continue
+                seconds = _overlap(run, batch)
+                shorter = min((_end_of(run) - run.started_at).total_seconds(), (batch.end_at - batch.start_at).total_seconds())
+                if seconds > 0 and seconds >= iot_config.link_min_overlap() * max(shorter, 1):
+                    options.append((-seconds, run.pk, batch.pk, run, batch))
+        used_runs: set = set()
+        used_batches: set = set()
+        for _seconds, run_id, batch_id, run, batch in sorted(options, key=lambda item: item[:3]):
+            if run_id in used_runs or batch_id in used_batches:
+                continue
+            batch.log_run, batch.log_suppressed = run, False
+            batch.save(update_fields=["log_run", "log_suppressed", "updated_at"])
+            used_runs.add(run_id)
+            used_batches.add(batch_id)
+
+    # 3. Entries for a single batch first, so a long entry cannot take a batch that has its own entry.
+    pair([run for run in candidates if run.pk not in several])
+    for run in candidates:
+        if run.pk not in several or run.pk in taken():
             continue
-        batch.log_run, batch.log_suppressed = run, False
-        batch.save(update_fields=["log_run", "log_suppressed", "updated_at"])
-        used_runs.add(run_id)
-        used_batches.add(batch_id)
+        free = [batch for batch in several[run.pk] if batch.log_run_id is None]
+        if len(free) > 1:
+            _split(run, free)
+        elif free:
+            free[0].log_run, free[0].log_suppressed = run, False
+            free[0].save(update_fields=["log_run", "log_suppressed", "updated_at"])
 
     # 4 and 5. Machine times on linked entries; new entries for the rest.
     created = 0
@@ -264,6 +304,8 @@ def sync_logs(machine_id: str, start: datetime, end: datetime) -> Dict[str, int]
         if _untouched_auto(run):
             run.delete()
             removed += 1
+            continue
+        if run.flag == Run.FLAG_DUPLICATE:
             continue
         if run.source == Run.SOURCE_AUTO:
             flag = Run.FLAG_NO_MACHINE_RUN

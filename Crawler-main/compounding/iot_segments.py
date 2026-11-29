@@ -6,8 +6,8 @@ Rules, on a centred 30 s rolling mean of avg_current (all thresholds in iot_conf
            last point below 60 A before that rise. This starts a new batch even if the mill never went idle.
     END    just before the next loading spike (or where the mill began idling right before it), or when the
            mean stays below 45 A for 120 s (idle / off). Shorter dips stay inside the batch.
-    A spike less than MIN_BATCH_SECONDS (8 min) after a start belongs to the same loading. Shorter stretches
-    are not batches. Work already running when the data begins is "partial - start unknown".
+    A surge less than IOT_SEG_MIN_SPIKE_GAP_S (13 min) after a loading spike is part of the same batch.
+    Stretches shorter than MIN_BATCH_SECONDS (8 min) are not batches. Work already running when the data begins is "partial - start unknown".
 
 Telemetry gaps become "no_data" segments. Consecutive segments cover the data without gaps.
 """
@@ -88,7 +88,7 @@ def _batch_spans(points: Sequence[Tuple[int, float]], means: Sequence[float],
     low = iot_config.spike_arm_below_a()
     spike = iot_config.load_threshold_a(machine_id)
     idle_ms = iot_config.batch_end_sustain_s() * 1000
-    min_ms = iot_config.min_batch_seconds() * 1000
+    min_ms = max(iot_config.min_batch_seconds(), iot_config.min_spike_gap_s()) * 1000
 
     spans: List[Tuple[int, int, bool, bool]] = []
     start: Optional[int] = 0 if means[0] >= idle else None  # already working: the start was not seen
@@ -393,6 +393,12 @@ def detect_range(machine_id: str, start_ts: int, end_ts: int, *, now_ms: Optiona
             iot_compare.compare_batch(batch)
         except Exception:
             logger.exception("IoT batch analysis failed for %s", batch.pk)
+    from . import iot_standards
+
+    try:
+        iot_standards.auto_build(batch.compound_code for _segment, batch in kept)
+    except Exception:
+        logger.exception("IoT standard auto-build failed for %s", machine_id)
     return {
         "machineId": machine_id,
         "segments": len(segments),
@@ -417,6 +423,40 @@ def detect_recent(machine_id: str) -> List[Dict[str, Any]]:
     if now.hour < 1:
         days.insert(0, now.date() - timedelta(days=1))
     return [detect_day(machine_id, day) for day in days]
+
+
+def missing_days(machine_id: str, *, until: Optional[date] = None) -> List[date]:
+    """Past days from IOT_BACKFILL_SINCE that have not been segmented yet, oldest first."""
+    day = date.fromisoformat(iot_config.catchup_since())
+    until = until or today_ist()
+    days = []
+    while day < until:
+        start_ts, end_ts = day_bounds_ms(day)
+        done = MachineSegment.objects.filter(
+            machine_id=machine_id, start_at__gte=ms_to_datetime(start_ts), start_at__lt=ms_to_datetime(end_ts)
+        ).exists()
+        if not done:
+            days.append(day)
+        day += timedelta(days=1)
+    return days
+
+
+def catch_up(machine_id: str, *, max_days: Optional[int] = None) -> List[Dict[str, Any]]:
+    """Load and detect past days that were never processed (the nightly job), a few at a time."""
+    max_days = iot_config.catchup_max_days() if max_days is None else max_days
+    report: List[Dict[str, Any]] = []
+    for day in missing_days(machine_id):
+        if len(report) >= max_days:
+            break
+        start_ts, end_ts = day_bounds_ms(day)
+        if not iot_samples.has_samples(machine_id, start_ts, end_ts - 1):
+            if not iot_samples.bridge_enabled():
+                continue
+            iot_samples.sync_from_bridge(machine_id, start_ts=start_ts, end_ts=end_ts - 1)
+            if not iot_samples.has_samples(machine_id, start_ts, end_ts - 1):
+                continue  # the mill sent nothing that day
+        report.append(detect_day(machine_id, day))
+    return report
 
 
 def detect_recent_throttled(machine_id: str) -> Optional[List[Dict[str, Any]]]:

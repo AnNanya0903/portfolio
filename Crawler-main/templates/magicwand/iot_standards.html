@@ -11,7 +11,7 @@
           <div>
             <div class="text-uppercase text-muted small fw-semibold mb-2">Compounding · IoT</div>
             <h1 class="display-6 fw-bold mb-2">Standard graphs</h1>
-            <p class="text-muted mb-0">One standard per compound, built from at least {{ min_batches }} normal batches (30 recommended) and rebuilt automatically every Monday. An admin can leave a batch out from its batch page.</p>
+            <p class="text-muted mb-0">One standard per compound, built from at least {{ min_batches }} normal batches (30 recommended) and built automatically at 15 and rebuilt every night. An admin can leave a batch out from its batch page.</p>
           </div>
           <a class="btn btn-outline-primary" href="{{ dashboard_url }}">IoT Dashboard</a>
         </div>
@@ -20,14 +20,15 @@
             {% if rows %}
             <div class="table-responsive">
               <table class="table align-middle mb-0">
-                <thead><tr><th scope="col">Compound</th><th scope="col" class="text-end">Normal batches</th><th scope="col">Standard</th><th scope="col">Standard values</th>{% if admin %}<th scope="col"><span class="visually-hidden">Actions</span></th>{% endif %}</tr></thead>
+                <thead><tr><th scope="col">Compound</th><th scope="col" class="text-end">Batches</th><th scope="col">Days</th><th scope="col">Status</th><th scope="col">Curve and band</th>{% if admin %}<th scope="col"><span class="visually-hidden">Actions</span></th>{% endif %}</tr></thead>
                 <tbody>
                   {% for row in rows %}
                   <tr>
                     <td class="fw-semibold">{{ row.compound }}</td>
-                    <td class="text-end">{{ row.count }}</td>
-                    <td>{% if row.standard %}v{{ row.standard.version }} · n={{ row.standard.built_from_n }} · {{ row.standard.created_at|date:"d M Y" }}{% elif row.ready %}<span class="text-muted">Ready to build</span>{% else %}<span class="text-muted">Standard not ready ({{ row.count }}/{{ row.needed }})</span>{% endif %}</td>
-                    <td class="small">{% if row.standard %}{% with s=row.standard.stats %}{% if s.duration_s %}{% widthratio s.duration_s.median 60 1 %} min{% endif %}{% if s.energy_kwh %} · {{ s.energy_kwh.median|floatformat:1 }} kWh{% endif %}{% if s.peak_current %} · peak {{ s.peak_current.median|floatformat:0 }} A at {{ s.time_to_peak_s.median|floatformat:0 }} s{% endif %}{% if s.steady_current %} · steady {{ s.steady_current.median|floatformat:0 }} A{% endif %}{% endwith %}{% endif %}</td>
+                    <td class="text-end">{{ row.total }}</td>
+                    <td class="small">{{ row.days }} day{{ row.days|pluralize }}{% if row.first_day %}<div class="text-muted">{{ row.first_day|date:"d M" }} – {{ row.last_day|date:"d M Y" }}</div>{% endif %}</td>
+                    <td>{% if row.standard %}Ready v{{ row.standard.version }}<div class="small text-muted">from {{ row.standard.built_from_n }} batches</div>{% else %}<span class="text-muted">Not ready ({{ row.count }}/{{ row.needed }})</span>{% endif %}</td>
+                    <td>{% if row.preview %}<svg width="160" height="44" viewBox="0 0 160 44" role="img" aria-label="{{ row.compound }} standard curve"><polygon points="{{ row.preview.band }}" fill="rgba(13,110,253,.18)"/><polyline points="{{ row.preview.median }}" fill="none" stroke="#0d6efd" stroke-width="1.5"/></svg>{% else %}<span class="text-muted small">—</span>{% endif %}</td>
                     {% if admin %}
                     <td class="text-end">
                       <form method="post" class="m-0">{% csrf_token %}<input type="hidden" name="compound" value="{{ row.compound }}">

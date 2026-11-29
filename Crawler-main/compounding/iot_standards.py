@@ -10,18 +10,24 @@ from __future__ import annotations
 
 import math
 import statistics
+from datetime import timedelta
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
+from django.conf import settings
 from django.db import transaction
 
 from . import iot_config
-from .models import DetectedBatch, StandardCurve
+from .models import IST_TIMEZONE, DetectedBatch, StandardCurve
 
 STAT_FIELDS = ("duration_s", "energy_kwh", "peak_current", "time_to_peak_s", "steady_current")
 
 
 class StandardBuildError(ValueError):
     pass
+
+
+def _machine_id() -> str:
+    return (getattr(settings, "IOT_MACHINE_ID_DEFAULT", "") or "").strip()
 
 
 def active_standard(compound_code: str) -> Optional[StandardCurve]:
@@ -35,13 +41,18 @@ def active_standards() -> List[StandardCurve]:
 
 
 def normal_batches(compound_code: str):
-    return DetectedBatch.objects.filter(
+    """The compound's usable batches from every day, within the lookback window of its newest one."""
+    usable = DetectedBatch.objects.filter(
         compound_code=compound_code,
         excluded=False,
         is_open=False,
         is_partial=False,
         load_at__isnull=False,
     ).exclude(curve=[]).exclude(log_run__compound_needs_confirm=True)
+    newest = usable.order_by("-start_at").values_list("start_at", flat=True).first()
+    if newest is None:
+        return usable
+    return usable.filter(start_at__gte=newest - timedelta(days=iot_config.standard_lookback_days()))
 
 
 def readiness(compound_code: str) -> Tuple[int, int]:
@@ -116,6 +127,7 @@ def build_standard(compound_code: str, *, user=None, force: bool = False) -> Sta
         )
         StandardCurve.objects.filter(compound_code=compound_code, is_active=True).update(is_active=False)
         standard = StandardCurve.objects.create(
+            machine_id=_machine_id(),
             compound_code=compound_code,
             version=(latest.version if latest else 0) + 1,
             built_from_n=len(batches),
@@ -126,36 +138,76 @@ def build_standard(compound_code: str, *, user=None, force: bool = False) -> Sta
             is_active=True,
             created_by=user,
         )
-    # Batches that were waiting for a standard get compared now.
+    # Every past batch of the compound is judged again against the new standard.
     from . import iot_compare
 
-    for batch in DetectedBatch.objects.filter(compound_code=compound_code, is_open=False).filter(
-        result__in=["", DetectedBatch.RESULT_NO_STANDARD]
-    ):
+    for batch in DetectedBatch.objects.filter(compound_code=compound_code, is_open=False):
         iot_compare.compare_batch(batch)
     return standard
 
 
 def compounds_seen() -> List[str]:
-    return sorted(
-        code for code in DetectedBatch.objects.exclude(compound_code="").values_list("compound_code", flat=True).distinct()
+    # order_by() matters: the model's default ordering would otherwise make distinct() return every batch.
+    return list(
+        DetectedBatch.objects.exclude(compound_code="")
+        .order_by("compound_code")
+        .values_list("compound_code", flat=True)
+        .distinct()
     )
 
 
+def preview(standard: Optional[StandardCurve], width: int = 160, height: int = 44) -> Optional[Dict[str, str]]:
+    """SVG polyline points for a small picture of the standard curve and its band."""
+    if standard is None or len(standard.points) < 2:
+        return None
+    points = standard.points
+    last = points[-1]["t"] or 1
+    top = max(point["upper"] for point in points) or 1
+
+    def xy(t: float, value: float) -> str:
+        return f"{t / last * width:.1f},{height - value / top * height:.1f}"
+
+    upper = [xy(p["t"], p["upper"]) for p in points]
+    lower = [xy(p["t"], p["lower"]) for p in reversed(points)]
+    return {"band": " ".join(upper + lower), "median": " ".join(xy(p["t"], p["median"]) for p in points)}
+
+
 def overview() -> List[Dict[str, Any]]:
-    """Every compound with batches: normal count, readiness and its active standard."""
+    """One row per compound, counted across all days."""
     minimum = iot_config.standard_min_batches()
     rows = []
     for compound in compounds_seen():
+        starts = list(
+            DetectedBatch.objects.filter(compound_code=compound, is_open=False, is_partial=False)
+            .order_by("start_at")
+            .values_list("start_at", flat=True)
+        )
+        days = sorted({start.astimezone(IST_TIMEZONE).date() for start in starts})
         count = normal_batches(compound).count()
+        standard = active_standard(compound)
         rows.append({
             "compound": compound,
+            "total": len(starts),
+            "days": len(days),
+            "first_day": days[0] if days else None,
+            "last_day": days[-1] if days else None,
             "count": count,
             "needed": minimum,
             "ready": count >= minimum,
-            "standard": active_standard(compound),
+            "standard": standard,
+            "preview": preview(standard),
         })
     return rows
+
+
+def auto_build(compounds: Iterable[str]) -> List[str]:
+    """Build the first standard of any of these compounds that has just reached the minimum."""
+    built = []
+    for compound in sorted({code for code in compounds if code}):
+        if active_standard(compound) is None and normal_batches(compound).count() >= iot_config.standard_min_batches():
+            build_standard(compound)
+            built.append(compound)
+    return built
 
 
 def rebuild_all(*, user=None) -> List[Dict[str, Any]]:

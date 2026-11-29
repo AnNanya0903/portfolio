@@ -14,10 +14,16 @@ from django.views.decorators.http import require_http_methods
 
 from magicwand.access import require_any_service_access, require_service_access
 
-from . import iot_autolog, iot_compare, iot_segments
+from . import iot_autolog, iot_compare, iot_segments, iot_standards
 from .iot_views import ADMIN_SERVICE, IOT_SERVICES, _require_dashboard, is_admin
 from .models import IST_TIMEZONE, CompoundingCRIN, CompoundingIoTRun as Run, CompoundingPlan, DetectedBatch
-from .views import _iot_run_compound_options, _iot_run_duration_text, _parse_batch_weight
+from .views import (
+    _iot_dashboard_machine_id,
+    _iot_run_compound_options,
+    _iot_run_duration_text,
+    _parse_batch_weight,
+    _parse_date,
+)
 
 
 def _detected(run: Run):
@@ -191,3 +197,80 @@ def delete_run(request, run_id: int):
         run.delete()
     messages.success(request, "Deleted the log entry.")
     return redirect(back)
+
+
+# Assigning compounds to batches without one ------------------------------------------------------------------
+SHIFTS = (("1", "06:00-14:00", 6, 14), ("2", "14:00-22:00", 14, 22), ("3", "22:00-06:00", 22, 6))
+
+
+def _shift_of(hour: int) -> str:
+    return "1" if 6 <= hour < 14 else "2" if 14 <= hour < 22 else "3"
+
+
+def _compound_choices(day: date) -> List[str]:
+    plan = CompoundingPlan.objects.filter(plan_date=day).first()
+    codes = {option["value"] for option in _iot_run_compound_options(plan)} if plan else set()
+    codes |= set(Run.objects.exclude(compound_code=Run.UNASSIGNED).order_by().values_list("compound_code", flat=True).distinct())
+    return sorted(code for code in codes if code)
+
+
+def assign_compound(batch: DetectedBatch, compound: str, user) -> None:
+    """A person says what this batch was: set (or create) its log entry."""
+    run = batch.log_run
+    if run is None:
+        run = Run.objects.create(
+            plan=iot_autolog.plan_for(batch.start_at), machine_id=batch.machine_id, compound_code=compound,
+            started_at=batch.start_at, ended_at=batch.end_at, stock_quality="", batch_type=Run.BATCH_FB,
+            created_by=user,
+        )
+        batch.log_run, batch.log_suppressed = run, False
+    else:
+        before = iot_autolog.snapshot(run)
+        run.compound_code = compound
+        run.compound_needs_confirm = run.crin_needs_confirm = False
+        run.save()
+        iot_autolog.audit(run, "assigned", before, user)
+    batch.compound_code = compound
+    batch.save(update_fields=["log_run", "log_suppressed", "compound_code", "updated_at"])
+    iot_compare.compare_batch(batch)
+
+
+@login_required
+@require_any_service_access(IOT_SERVICES)
+@require_http_methods(["GET", "POST"])
+def assign_batches(request):
+    _require_dashboard()
+    day = _parse_date(request.GET.get("date") or request.POST.get("date") or "") or iot_segments.today_ist()
+    start_ts, end_ts = iot_segments.day_bounds_ms(day)
+    batches = list(
+        DetectedBatch.objects.filter(
+            machine_id=_iot_dashboard_machine_id(), compound_code="", is_open=False, is_partial=False,
+            start_at__gte=iot_segments.ms_to_datetime(start_ts), start_at__lt=iot_segments.ms_to_datetime(end_ts),
+        ).select_related("log_run").order_by("start_at")
+    )
+    compounds = _compound_choices(day)
+    if request.method == "POST":
+        compound = (request.POST.get("compound_code") or "").strip()
+        chosen = set(request.POST.getlist("batch"))
+        picked = [batch for batch in batches if str(batch.pk) in chosen]
+        if compound not in compounds:
+            messages.error(request, "Choose a compound from the list.")
+        elif not picked:
+            messages.error(request, "Tick at least one batch.")
+        else:
+            with transaction.atomic():
+                for batch in picked:
+                    assign_compound(batch, compound, request.user)
+            iot_standards.auto_build([compound])
+            messages.success(request, f"Set {len(picked)} batch(es) to {compound}.")
+            return redirect(f"{reverse('compounding:iot_assign')}?date={day.isoformat()}")
+    rows = []
+    for batch in batches:
+        local = batch.start_at.astimezone(IST_TIMEZONE)
+        rows.append({"batch": batch, "start": local.strftime("%H:%M"),
+                     "end": batch.end_at.astimezone(IST_TIMEZONE).strftime("%H:%M"),
+                     "minutes": round(batch.duration_s / 60), "shift": _shift_of(local.hour)})
+    return render(request, "magicwand/iot_assign.html", {
+        "rows": rows, "day": day, "compounds": compounds, "shifts": SHIFTS,
+        "back_url": f"{reverse('compounding:iot_dashboard')}?date={day.isoformat()}#iot-daily",
+    })
