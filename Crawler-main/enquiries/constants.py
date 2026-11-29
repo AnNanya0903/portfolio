@@ -2,6 +2,10 @@
 
 from collections import OrderedDict
 
+# Follow-ups sent before an enquiry counts as "No response": the limit on the Enquiry board ("0/4") and in Marketing.
+# Read it through dashboard.follow_up_templates.max_auto_followups(), so FOLLOW_UP_MAX_COUNT can still override it.
+MAX_AUTO_FOLLOWUPS = 4
+
 CHANNEL_CHOICES = (
     ("email", "Email"),
     ("phone", "Phone"),

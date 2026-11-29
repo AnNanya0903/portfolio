@@ -6,6 +6,10 @@ An enquiry is lost when it is:
   (FOLLOW_UP_MAX_COUNT) and the customer stayed silent for FOLLOW_UP_CLOSE_AFTER_DAYS after the last one.
   This is the same rule the closing email uses, so the two never disagree.
 
+An enquiry sales forwarded to Marketing from the Negotiation page is listed too ("Forwarded from Negotiation"),
+whatever its status. It is not lost: its status stays as it is, it gets no automatic or campaign emails, and it
+cannot be won back here. An enquiry that is both lost and forwarded is one row, under how it was lost.
+
 There is no waiting period: a lead is "Ready to contact" the moment the enquiry is lost, and Marketing's
 first follow-up is due then (MarketingLead.ready_at records when).
 """
@@ -19,8 +23,9 @@ from django.conf import settings
 from django.db.models import prefetch_related_objects
 from django.utils import timezone
 
-from dashboard.follow_up_templates import MARKETING_STAGE, PAYMENT_STAGE, follow_up_count
-from enquiries.models import CustomerStatusEmail, EnquiryContact, EnquiryFollowup, EnquiryStatusLog, FollowUpSent
+from dashboard.follow_up_templates import MARKETING_STAGE, PAYMENT_STAGE, follow_up_count, max_auto_followups
+from enquiries import negotiation
+from enquiries.models import CustomerStatusEmail, EnquiryAssignment, EnquiryContact, EnquiryFollowup, EnquiryStatusLog, FollowUpSent
 from kyc import links as kyc_links
 from kyc.models import CustomerContact
 
@@ -31,9 +36,13 @@ REPLY_NOTE = "Customer replied to Marketing's follow-up"
 
 REJECTED = "rejected"
 NO_RESPONSE = "no_response"
-KIND_LABELS = {REJECTED: "Rejected", NO_RESPONSE: "No response"}
+FORWARDED = "forwarded"
+# The two ways an enquiry is lost (the campaign audience), and every lead source on the board.
+LOST_KIND_LABELS = {REJECTED: "Rejected", NO_RESPONSE: "No response"}
+KIND_LABELS = {**LOST_KIND_LABELS, FORWARDED: "Forwarded from Negotiation"}
 # The badge on the board and lead detail.
-SOURCE_BADGES = {REJECTED: "Rejected", NO_RESPONSE: "No response after 5 reminders"}
+SOURCE_BADGES = {**dict(MarketingLead.SOURCE_CHOICES), FORWARDED: KIND_LABELS[FORWARDED]}
+LOST_STATUSES = frozenset({"open", "closed", "rejected"})  # the enquiry statuses that can be lost
 # Sales rejected the enquiry with the reason "No response" (they followed up themselves, in person or by phone):
 # it is a No response lead, not a Rejected one.
 SALES_NO_RESPONSE_REASON = "No response"
@@ -187,6 +196,18 @@ def lead_progress(stage: str, revived_enquiry_id: str, flag: str, auto: Optional
     return out(PROGRESS_ACTION, "Not contacted yet")
 
 
+def forward_progress(forward: EnquiryAssignment) -> Dict[str, str]:
+    """Where Marketing is with an enquiry forwarded to it, same shape as lead_progress."""
+    late = " (overdue)" if forward.is_overdue else ""
+    if forward.status == EnquiryAssignment.STATUS_COMPLETED:
+        key, detail = PROGRESS_DONE, "Forwarded task completed"
+    elif forward.status == EnquiryAssignment.STATUS_IN_PROGRESS:
+        key, detail = PROGRESS_RUNNING, "Working on the forwarded task" + late
+    else:
+        key, detail = PROGRESS_ACTION, "Forwarded by sales, not started yet" + late
+    return {"key": key, "label": PROGRESS_LABELS[key], "detail": detail}
+
+
 def is_stop_reply(text: Any) -> bool:
     """True when a customer's reply asks us to stop: it starts with the word STOP (any case)."""
     return bool(re.match(r"^\W*stop(?![a-z])", str(text or ""), re.I))
@@ -305,10 +326,11 @@ def _price_text(enquiry: Mapping[str, Any]) -> str:
 
 
 def build_lost_leads(enquiries: Iterable[Mapping[str, Any]], today: Optional[date] = None) -> List[Dict[str, Any]]:
-    """Every lost enquiry with what marketing needs to know, newest loss first."""
+    """Every lost or forwarded enquiry with what marketing needs to know, newest first; one row per enquiry."""
     today = today or timezone.localdate()
-    candidates = {str(e.get("enquiry_id")): e for e in enquiries
-                  if e.get("enquiry_id") and _status(e) in {"open", "closed", "rejected"}}
+    by_id = {str(e.get("enquiry_id")): e for e in enquiries if e.get("enquiry_id")}
+    forwards = negotiation.marketing_forwards(by_id)
+    candidates = {eid: e for eid, e in by_id.items() if _status(e) in LOST_STATUSES or eid in forwards}
     if not candidates:
         return []
     ids = list(candidates)
@@ -319,7 +341,7 @@ def build_lost_leads(enquiries: Iterable[Mapping[str, Any]], today: Optional[dat
     no_response_closed = dict(EnquiryContact.objects.filter(
         enquiry_id__in=ids, close_reason=EnquiryContact.CLOSE_NO_RESPONSE).exclude(moved_to_marketing_at=None)
         .values_list("enquiry_id", "moved_to_marketing_at"))
-    limit = int(getattr(settings, "FOLLOW_UP_MAX_COUNT", 4) or 0)
+    limit = max_auto_followups()
     silent_days = int(getattr(settings, "FOLLOW_UP_CLOSE_AFTER_DAYS", 7) or 0)
     now = timezone.now()
 
@@ -328,7 +350,10 @@ def build_lost_leads(enquiries: Iterable[Mapping[str, Any]], today: Optional[dat
         stats = follow_ups.get(enquiry_id, {"count": 0, "last": None, "last_type": ""})
         kind = None
         lost_at = None
-        if _status(enquiry) == "rejected":
+        forward = forwards.get(enquiry_id)
+        if _status(enquiry) not in LOST_STATUSES:
+            pass  # accepted / converted: never lost, listed only because it was forwarded
+        elif _status(enquiry) == "rejected":
             kind = NO_RESPONSE if enquiry_id in sales_no_response else REJECTED
             lost_at = rejection_seen.get(enquiry_id)
         elif enquiry_id in no_response_closed:
@@ -341,10 +366,13 @@ def build_lost_leads(enquiries: Iterable[Mapping[str, Any]], today: Optional[dat
               and stats["last"] <= now - timedelta(days=silent_days)):
             kind = NO_RESPONSE
             lost_at = stats["last"] + timedelta(days=silent_days)
+        if kind is None and forward is not None:
+            kind, lost_at = FORWARDED, forward.created_at
         if kind is None:
             continue
         badge = SALES_NO_RESPONSE_BADGE if enquiry_id in sales_no_response and kind == NO_RESPONSE else SOURCE_BADGES[kind]
-        found[enquiry_id] = {"enquiry": enquiry, "kind": kind, "lost_at": lost_at, "follow_ups": stats, "badge": badge}
+        found[enquiry_id] = {"enquiry": enquiry, "kind": kind, "lost_at": lost_at, "follow_ups": stats, "badge": badge,
+                             "forward": forward}
 
     if not found:
         return []
@@ -382,7 +410,8 @@ def build_lost_leads(enquiries: Iterable[Mapping[str, Any]], today: Optional[dat
         enquiry = item["enquiry"]
         lead = marketing.get(enquiry_id)
         lost_on = _local_date(item["lost_at"]) or _local_date(enquiry.get("received_at_dt"))
-        ready_since = _local_date(lead.ready_at) if lead and lead.ready_at else lost_on
+        ready_since = (_local_date(lead.ready_at) if lead and lead.ready_at and item["kind"] != FORWARDED
+                       else lost_on)
 
         if lead and lead.revived_enquiry_id:
             stage = STAGE_REVIVED
@@ -403,6 +432,8 @@ def build_lost_leads(enquiries: Iterable[Mapping[str, Any]], today: Optional[dat
 
         auto = auto_follow_up_status(item["kind"], lead, mk_cycles.get(enquiry_id), enquiry_id in replied_ids)
         progress = lead_progress(stage, lead.revived_enquiry_id if lead else "", lead.flag if lead else "", auto)
+        if item["kind"] == FORWARDED and stage == STAGE_READY:
+            progress = forward_progress(item["forward"])
         leads.append({
             "enquiry_id": enquiry_id,
             "customer_name": who["name"],
@@ -418,6 +449,8 @@ def build_lost_leads(enquiries: Iterable[Mapping[str, Any]], today: Optional[dat
             "kind": item["kind"],
             "kind_label": KIND_LABELS[item["kind"]],
             "source_badge": item["badge"],
+            "forward": item["forward"],  # the forward to Marketing (EnquiryAssignment) or None
+            "forward_label": KIND_LABELS[FORWARDED] if item["forward"] else "",
             "flag": lead.flag if lead else "",
             "flag_label": lead.get_flag_display() if lead and lead.flag else "",
             "reason_key": reason_key,
@@ -472,7 +505,10 @@ def filter_leads(leads: List[Dict[str, Any]], params) -> tuple:
     query = chosen["q"].lower()
     rows = []
     for row in leads:
-        if chosen["kind"] and row["kind"] != chosen["kind"]:
+        if chosen["kind"] == FORWARDED:  # also a lost enquiry that was forwarded
+            if not row["forward"]:
+                continue
+        elif chosen["kind"] and row["kind"] != chosen["kind"]:
             continue
         # Do not contact customers belong only under Do not contact, never under Rejected / No response
         # (unless that stage is asked for together with the lead source).
@@ -502,6 +538,8 @@ def filter_leads(leads: List[Dict[str, Any]], params) -> tuple:
 def summarise(leads: List[Dict[str, Any]]) -> Dict[str, Any]:
     by_reason: Dict[str, int] = {}
     for row in leads:
+        if row["kind"] == FORWARDED:
+            continue  # not lost, so there is no reason it was lost
         label = row["reason_label"] or "Reason not recorded"
         by_reason[label] = by_reason.get(label, 0) + 1
     return {
@@ -509,6 +547,8 @@ def summarise(leads: List[Dict[str, Any]]) -> Dict[str, Any]:
         # Do not contact customers are counted only in the Do not contact card.
         "rejected": sum(1 for r in leads if r["kind"] == REJECTED and r["stage"] != STAGE_DO_NOT_CONTACT),
         "no_response": sum(1 for r in leads if r["kind"] == NO_RESPONSE and r["stage"] != STAGE_DO_NOT_CONTACT),
+        # Same rule as the "Forwarded from Negotiation" filter: a lost enquiry that was also forwarded counts.
+        "forwarded": sum(1 for r in leads if r["forward"] and r["stage"] != STAGE_DO_NOT_CONTACT),
         "ready": sum(1 for r in leads if r["stage"] == STAGE_READY),
         "revived": sum(1 for r in leads if r["stage"] == STAGE_REVIVED),
         # Same rule as the "Do not contact" stage filter, so the card and the filtered list always agree.

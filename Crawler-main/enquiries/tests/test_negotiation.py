@@ -4,11 +4,12 @@ from unittest import mock
 
 from django.contrib.auth import get_user_model
 from django.core.management import call_command
-from django.test import RequestFactory, TestCase, override_settings
+from django.test import Client, RequestFactory, TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 
 import marketing.tests  # noqa: F401  (Python 3.14 test-client shim)
+from dashboard.models import UserServiceAccess
 from enquiries import negotiation
 from enquiries.models import EnquiryAssignment, EnquiryNegotiation, EnquiryStatusLog
 from kyc.models import Department, UserDepartment
@@ -59,36 +60,71 @@ class NegotiationTests(TestCase):
         self.client.post(reverse("enquiries:negotiation_stage", args=["ENQ-1"]), {"stage": "won"})
         self.assertFalse(EnquiryNegotiation.objects.exists())
 
-    def test_only_the_cro_rabin_and_apai_can_forward(self, *_):
-        cro = user("cro", "CustomerService@avigiri.com")
-        for who in (self.mkt, self.acct, self.admin):
+    def test_everyone_with_enquiries_access_can_forward(self, *_):
+        for n, who in enumerate((self.mkt, self.acct, self.admin, self.rep), start=1):
             self.client.force_login(who)
-            self.assertEqual(self.client.post(self.forward_url, self.good).status_code, 403)
-        self.assertFalse(EnquiryAssignment.objects.exists())
-        for who in (self.rep, cro, self.manager):
-            self.client.force_login(who)
-            self.assertEqual(self.client.post(self.forward_url, self.good).status_code, 302)
-        self.assertEqual(EnquiryAssignment.objects.count(), 3)
+            url = reverse("enquiries:negotiation_forward", args=[f"ENQ-{n}"])
+            self.assertEqual(self.client.post(url, self.good).status_code, 302)
+            self.assertEqual(EnquiryAssignment.objects.get(enquiry_id=f"ENQ-{n}").assigned_by, who)
 
-    def test_the_forward_button_shows_only_for_those_who_can_forward(self, *_):
+    def test_without_sign_in_or_enquiries_access_nobody_can_forward(self, *_):
+        self.client.post(self.forward_url, self.good)
+        UserServiceAccess.objects.update_or_create(user=self.acct, defaults={"restrict": True, "allowed_services": ["kyc"]})
+        self.client.force_login(self.acct)
+        self.client.post(self.forward_url, self.good)
+        self.assertFalse(negotiation.can_forward(self.acct))
+        self.assertFalse(EnquiryAssignment.objects.exists())
+
+    def test_forwarding_is_csrf_protected_and_post_only(self, *_):
+        strict = Client(enforce_csrf_checks=True)
+        strict.force_login(self.rep)
+        self.assertEqual(strict.post(self.forward_url, self.good).status_code, 403)
+        self.client.force_login(self.rep)
+        self.assertEqual(self.client.get(self.forward_url).status_code, 405)
+        self.assertFalse(EnquiryAssignment.objects.exists())
+
+    def test_the_page_shows_the_forward_form_and_the_existing_forwards(self, *_):
         url = reverse("enquiries:negotiation", args=["ENQ-1"])
         self.client.force_login(self.mkt)
-        self.assertNotContains(self.client.get(url), "Forward to Department")
-        for who in (self.rep, user("cro", "customerservice@avigiri.com"), self.manager):
-            self.client.force_login(who)
-            self.assertContains(self.client.get(url), "Forward to Department")
+        page = self.client.get(url)
+        self.assertContains(page, "data-forward-form")
+        self.assertContains(page, f'action="{self.forward_url}"')
+        self.assertContains(page, "Not forwarded to any department.")
+        self.client.post(self.forward_url, {"department": self.marketing.pk, "comment": "Please call them"})
+        page = self.client.get(url)
+        self.assertContains(page, "Please call them")
+        self.assertContains(page, "By kumar")
+        self.assertContains(page, "Marketing (already forwarded)")
+        self.assertContains(page, "Forwarded to Marketing by kumar")  # timeline
+
+    def test_the_same_department_cannot_get_it_twice_while_it_is_open(self, *_):
+        self.client.force_login(self.manager)
+        self.client.post(self.forward_url, self.good)
+        page = self.client.post(self.forward_url, self.good, follow=True)
+        self.assertContains(page, "already with Marketing")
+        self.assertEqual(EnquiryAssignment.objects.count(), 1)
+        EnquiryAssignment.objects.update(status="IN_PROGRESS")  # started is still open
+        self.client.post(self.forward_url, self.good)
+        self.assertEqual(EnquiryAssignment.objects.count(), 1)
+        self.client.post(self.forward_url, {**self.good, "department": self.sales.pk})  # another department is fine
+        self.assertEqual(EnquiryAssignment.objects.count(), 2)
+        EnquiryAssignment.objects.update(status="COMPLETED")
+        self.client.post(self.forward_url, self.good)
+        self.assertEqual(EnquiryAssignment.objects.filter(to_department=self.marketing).count(), 2)
 
     def test_forwarding_rights_do_not_widen_the_task_queue(self, *_):
         EnquiryAssignment.objects.create(enquiry_id="ENQ-2", to_department=self.marketing, comment="m", assigned_by=self.manager)
         self.assertTrue(negotiation.can_forward(self.rep))
         self.assertFalse(negotiation.tasks_for(self.rep).exists())
 
-    def test_forwarding_needs_a_comment_and_a_real_department(self, *_):
+    def test_forwarding_needs_a_real_department_and_the_note_is_optional(self, *_):
         self.client.force_login(self.manager)
-        self.client.post(self.forward_url, {**self.good, "comment": "   "})
         self.client.post(self.forward_url, {**self.good, "department": 9999})
+        self.client.post(self.forward_url, {**self.good, "department": "abc"})
         self.client.post(self.forward_url, {**self.good, "due_date": "not-a-date"})
         self.assertFalse(EnquiryAssignment.objects.exists())
+        self.client.post(self.forward_url, {"department": self.marketing.pk})
+        self.assertEqual(EnquiryAssignment.objects.get().comment, "")
 
     def test_forwarding_records_the_task_without_changing_the_enquiry(self, fetch, _root):
         self.client.force_login(self.manager)

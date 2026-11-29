@@ -15,6 +15,7 @@
              padding: 2px 8px; border-radius: 999px; white-space: nowrap; }
   .mk-chip--rejected { background: #fef2f2; color: #b91c1c; }
   .mk-chip--no_response { background: #f1f5f9; color: #475569; }
+  .mk-chip--forwarded { background: #eff6ff; color: #1d4ed8; }
   .mk-chip--ready { background: #f1f5f9; color: #334155; }
   .mk-chip--do_not_contact { background: #f1f5f9; color: #334155; text-decoration: line-through; }
   .mk-chip--revived { background: #eff6ff; color: #1d4ed8; }
@@ -43,7 +44,7 @@
 <div class="page-header">
   <div>
     <h2 class="page-title">Marketing</h2>
-    <p class="page-subtitle">Every Rejected and No response enquiry, so lost customers can be won back.</p>
+    <p class="page-subtitle">Every Rejected and No response enquiry, so lost customers can be won back, and enquiries forwarded from Negotiation.</p>
   </div>
   <div class="d-flex gap-2 flex-wrap">
     <a class="btn btn-outline-primary shadow-sm" href="{% url 'enquiries:board' %}">
@@ -55,9 +56,11 @@
     <a class="btn btn-outline-primary shadow-sm" href="{% url 'marketing:campaign_list' %}">
       <i class="bi bi-envelope-paper me-1"></i> Campaigns
     </a>
+    {% if chosen.kind != 'forwarded' %}
     <a class="btn btn-primary shadow-sm" href="{% url 'marketing:campaign_new' %}?{{ campaign_query }}">
       <i class="bi bi-send me-1"></i> Email these customers
     </a>
+    {% endif %}
   </div>
 </div>
 
@@ -117,6 +120,12 @@
     <a class="mk-stat" href="?kind=no_response" title="No response enquiries, not counting Do not contact customers (they are only in Do not contact).">
       <div class="mk-stat-label">No response</div>
       <div class="mk-stat-value">{{ summary.no_response }}</div>
+    </a>
+  </div>
+  <div class="col-6 col-lg">
+    <a class="mk-stat" href="?kind=forwarded" title="Enquiries sales forwarded to Marketing from the Negotiation page, including any that were lost as well.">
+      <div class="mk-stat-label">Forwarded</div>
+      <div class="mk-stat-value">{{ summary.forwarded }}</div>
     </a>
   </div>
   <div class="col-6 col-lg">
@@ -223,13 +232,18 @@
                   <a class="mk-row-link" href="{% url 'marketing:detail' row.enquiry_id %}">{{ row.enquiry_id }}</a>
                   <div class="mk-muted text-truncate" style="max-width: 220px;">{{ row.subject }}</div>
                 </td>
-                <td><span class="mk-chip mk-chip--{{ row.kind }}" data-lead-source="{{ row.kind }}">{{ row.source_badge }}</span></td>
+                <td><span class="mk-chip mk-chip--{{ row.kind }}" data-lead-source="{{ row.kind }}">{{ row.source_badge }}</span>
+                  {% if row.forward %}
+                    {% if row.kind != 'forwarded' %}<div class="mt-1"><span class="mk-chip mk-chip--forwarded" data-forwarded>{{ row.forward_label }}</span></div>{% endif %}
+                    <div class="mk-muted">By {{ row.forward.assigned_by.get_full_name|default:row.forward.assigned_by.username|default:"someone" }}, {{ row.forward.created_at|date:"d M Y" }}</div>
+                    {% if row.forward.comment %}<div class="mk-muted text-truncate" style="max-width: 200px;" title="{{ row.forward.comment }}">{{ row.forward.comment }}</div>{% endif %}
+                  {% endif %}</td>
                 <td>
                   {{ row.reason_label|default:"—" }}
                   {% if row.customer_reason %}<div class="mk-muted text-truncate" style="max-width: 200px;" title="{{ row.customer_reason }}">“{{ row.customer_reason }}”</div>{% endif %}
                 </td>
                 <td class="text-nowrap">{{ row.price|default:"—" }}</td>
-                <td class="text-nowrap">{{ row.lost_on|date:"d M Y"|default:"—" }}</td>
+                <td class="text-nowrap">{% if row.kind == 'forwarded' %}—{% else %}{{ row.lost_on|date:"d M Y"|default:"—" }}{% endif %}</td>
                 <td>{{ row.follow_up_count }}{% if row.last_follow_up %}<div class="mk-muted small">Last: {{ row.last_follow_up|date:"d M Y" }} ({{ row.last_follow_up_type }})</div>{% endif %}</td>
                 <td>
                   <span class="mk-chip mk-chip--{{ row.stage }}">{{ row.stage_label }}</span>
@@ -243,7 +257,7 @@
             {% empty %}
               <tr>
                 <td colspan="9" class="text-center text-muted py-5">
-                  {% if has_filters %}No lost enquiries match these filters.{% else %}No Rejected or No response enquiries yet.{% endif %}
+                  {% if has_filters %}No enquiries match these filters.{% else %}No Rejected, No response or forwarded enquiries yet.{% endif %}
                 </td>
               </tr>
             {% endfor %}

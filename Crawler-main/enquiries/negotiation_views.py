@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 from django.contrib import messages
+from django.contrib.auth.decorators import login_required
+from django.db import transaction
 from django.http import FileResponse, Http404, HttpRequest, HttpResponse, HttpResponseForbidden
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
@@ -41,10 +43,12 @@ def negotiation_page(request: HttpRequest, enquiry_id: str) -> HttpResponse:
         "stage_choices": EnquiryNegotiation.STAGE_CHOICES,
         "can_forward": negotiation.can_forward(request.user),
         "departments": departments,
+        "open_department_ids": set(negotiation.open_forwards(enquiry_id).values_list("to_department_id", flat=True)),
         "members": members,
         "priorities": EnquiryAssignment.PRIORITY_CHOICES,
         "quotations": quotation_links.for_enquiry(enquiry_id),
-        "assignments": EnquiryAssignment.objects.filter(enquiry_id=enquiry_id).select_related("to_department", "assigned_to"),
+        "assignments": EnquiryAssignment.objects.filter(enquiry_id=enquiry_id).select_related(
+            "to_department", "assigned_by", "assigned_to"),
         "followups": EnquiryFollowup.objects.filter(enquiry_id=enquiry_id).select_related("user", "department"),
         "attachments": EnquiryAttachment.objects.filter(enquiry_id=enquiry_id),
         "followup_types": EnquiryFollowup.TYPE_CHOICES,
@@ -66,18 +70,17 @@ def set_stage(request: HttpRequest, enquiry_id: str) -> HttpResponse:
     return redirect("enquiries:negotiation", enquiry_id=enquiry_id)
 
 
+@login_required
 @require_POST
 def forward(request: HttpRequest, enquiry_id: str) -> HttpResponse:
     if not negotiation.can_forward(request.user):
-        return HttpResponseForbidden("Only the CRO, Rabin or APai can forward an enquiry.")
+        return HttpResponseForbidden("You do not have access to forward an enquiry.")
     back = redirect("enquiries:negotiation", enquiry_id=enquiry_id)
-    department = Department.objects.filter(pk=request.POST.get("department") or 0, is_active=True).first()
+    chosen = request.POST.get("department") or ""
+    department = Department.objects.filter(pk=int(chosen), is_active=True).first() if chosen.isdecimal() else None
     comment = (request.POST.get("comment") or "").strip()
     if not department:
         messages.error(request, "Choose the department to forward to.")
-        return back
-    if not comment:
-        messages.error(request, "A comment is required, so the department knows what to do.")
         return back
     try:
         due = negotiation.parse_due_date(request.POST.get("due_date") or "")
@@ -101,10 +104,17 @@ def forward(request: HttpRequest, enquiry_id: str) -> HttpResponse:
             return back
     enquiry = _load_enquiry(request, enquiry_id) or {}
     mine = departments_of(request.user)
-    task = EnquiryAssignment.objects.create(
-        enquiry_id=enquiry_id, customer_name=str(enquiry.get("customer_name") or "")[:255],
-        from_department=mine[0] if mine else None, to_department=department, assigned_by=request.user,
-        assigned_to=assignee, comment=comment, due_date=due, priority=priority)
+    with transaction.atomic():
+        # Locked, so two clicks at the same moment cannot both pass the check below.
+        Department.objects.select_for_update().get(pk=department.pk)
+        if negotiation.open_forwards(enquiry_id).filter(to_department=department).exists():
+            messages.error(request, f"This enquiry is already with {department.name}. "
+                                    "It can be forwarded again once they complete it.")
+            return back
+        task = EnquiryAssignment.objects.create(
+            enquiry_id=enquiry_id, customer_name=str(enquiry.get("customer_name") or "")[:255],
+            from_department=mine[0] if mine else None, to_department=department, assigned_by=request.user,
+            assigned_to=assignee, comment=comment, due_date=due, priority=priority)
     if upload:
         _store_attachment(request, enquiry_id, upload, request.POST.get("category"), assignment=task)
     messages.success(request, f"Forwarded to {department.name}. It is in their Pending Tasks.")

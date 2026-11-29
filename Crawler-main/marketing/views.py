@@ -224,6 +224,10 @@ def _handle_post(request: HttpRequest, enquiry: Dict[str, Any], row: Dict[str, A
     lead, _ = MarketingLead.objects.get_or_create(enquiry_id=enquiry_id)
     detail_url = reverse("marketing:detail", args=[enquiry_id])
 
+    if row["kind"] == lost.FORWARDED and action in {"set_reason", "revive", "mark_accepted"}:
+        messages.error(request, "This enquiry was forwarded and is not lost. Accept, reject or convert it on the "
+                                "Enquiries board.")
+        return redirect(detail_url)
     if action == "add_note":
         kind = request.POST.get("kind") or MarketingActivity.KIND_NOTE
         if kind not in {MarketingActivity.KIND_NOTE, MarketingActivity.KIND_CALL, MarketingActivity.KIND_EMAIL}:
@@ -284,7 +288,8 @@ def detail(request: HttpRequest, enquiry_id: str) -> HttpResponse:
     if enquiry is None:
         return redirect("marketing:board")
     if row is None:
-        messages.info(request, f"Enquiry {enquiry_id} is not Rejected or No response, so it is not in Marketing.")
+        messages.info(request, f"Enquiry {enquiry_id} is not Rejected, No response or forwarded to Marketing, "
+                               "so it is not in Marketing.")
         return redirect("marketing:board")
     if request.method == "POST":
         return _handle_post(request, enquiry, row)
@@ -299,6 +304,7 @@ def detail(request: HttpRequest, enquiry_id: str) -> HttpResponse:
                                 .select_related("campaign").order_by("-created_at")),
         "reason_choices": list(MarketingLead.REASON_CHOICES),
         "note_kinds": [(k, v) for k, v in MarketingActivity.KIND_CHOICES if k != MarketingActivity.KIND_SYSTEM],
+        "is_forwarded_only": row["kind"] == lost.FORWARDED,
         "can_revive": row["stage"] not in (lost.STAGE_REVIVED, lost.STAGE_DO_NOT_CONTACT),
         "team": notify.team_members(),
         "matched_salesperson": notify.find_user(enquiry.get("assigned_to") or ""),

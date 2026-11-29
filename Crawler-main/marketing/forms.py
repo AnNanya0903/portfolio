@@ -13,7 +13,7 @@ class CampaignForm(forms.Form):
     subject = forms.CharField(max_length=300, label="Email subject", widget=forms.TextInput(attrs=_TEXT))
     body = forms.CharField(label="Email text", widget=forms.Textarea(attrs={**_TEXT, "rows": 10}))
     kind = forms.ChoiceField(required=False, label="Status",
-                             choices=[("", "Rejected + No response")] + list(lost.KIND_LABELS.items()),
+                             choices=[("", "Rejected + No response")] + list(lost.LOST_KIND_LABELS.items()),
                              widget=forms.Select(attrs=_SELECT))
     reason = forms.ChoiceField(required=False, label="Reason lost",
                                choices=[("", "All reasons")] + list(MarketingLead.REASON_CHOICES)

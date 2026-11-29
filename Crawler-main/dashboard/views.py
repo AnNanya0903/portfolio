@@ -40,7 +40,7 @@ from .priority_engine import PriorityEngine
 from .automation import AutomationService
 from .forms import ComposeReplyForm
 from .follow_up_templates import (
-    logo_inline_images, to_html,
+    logo_inline_images, max_auto_followups, to_html,
     DEFAULT_STAGE as DEFAULT_FOLLOW_UP_STAGE,
     PAYMENT_STAGE,
     STAGE_CHOICES as FOLLOW_UP_STAGE_CHOICES,
@@ -1756,7 +1756,7 @@ def _auto_follow_up_plan(context, user):
     enquiry_id = str((context or {}).get('enquiry_id') or '')
     sent_count = FollowUpSent.objects.filter(enquiry_id=enquiry_id, status=FollowUpSent.STATUS_SENT).count()
     this_attempt = sent_count + 1
-    limit = int(getattr(settings, 'FOLLOW_UP_MAX_COUNT', 4) or 0)
+    limit = max_auto_followups()
     gaps = list(getattr(settings, 'FOLLOW_UP_AUTO_GAP_DAYS', []) or [7])
     later_attempts = list(range(this_attempt + 1, limit + 1)) if limit else []
     terms = _payment_terms_kwargs(context)

@@ -19,6 +19,8 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 from django.conf import settings
 
+from enquiries.constants import MAX_AUTO_FOLLOWUPS
+
 DEFAULT_STAGE = "general"
 QUOTATION_STAGE = "waiting_po"  # quotation sent, waiting for the order
 PAYMENT_STAGE = "payment_pending"  # proforma invoice sent, waiting for the payment
@@ -363,8 +365,13 @@ def all_stage_bodies(*, reference: str, subject: str, user=None, due_on=None, cr
     }
 
 
+def max_auto_followups() -> int:
+    """The one follow-up limit of an enquiry, used by the Enquiry board and Marketing's "No response" rule."""
+    return int(getattr(settings, "FOLLOW_UP_MAX_COUNT", MAX_AUTO_FOLLOWUPS) or 0)
+
+
 def follow_up_count(stage: str) -> int:
     """How many follow-ups a stage gets before its closing email (FOLLOW_UP_MAX_COUNT; Marketing has its own)."""
     if stage == MARKETING_STAGE:
         return int(getattr(settings, "MARKETING_FOLLOW_UP_COUNT", 4) or 0)
-    return int(getattr(settings, "FOLLOW_UP_MAX_COUNT", 4) or 0)
+    return max_auto_followups()

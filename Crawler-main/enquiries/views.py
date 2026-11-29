@@ -56,7 +56,8 @@ from .constants import (
 )
 from .pdf_preview import generate_preview_pdf
 from dashboard.follow_up_templates import (
-    MARKETING_STAGE, PAYMENT_STAGE, STAGE_CHOICES as FOLLOW_UP_STAGE_CHOICES, logo_inline_images, to_html,
+    MARKETING_STAGE, PAYMENT_STAGE, STAGE_CHOICES as FOLLOW_UP_STAGE_CHOICES, logo_inline_images, max_auto_followups,
+    to_html,
 )
 from kyc import links as kyc_links
 from dashboard.gmail_service import GmailService, GmailAPIError
@@ -1186,7 +1187,7 @@ def _follow_up_stopped_reason(enquiry: Mapping[str, Any], sent_count: int) -> st
         sent_count = _payment_follow_up_count(enquiry_id)
     elif status in FOLLOW_UP_CLOSED_STATUSES:
         return f"Enquiry #{enquiry.get('enquiry_id')} is {status}, so no follow-up is needed."
-    limit = int(getattr(settings, "FOLLOW_UP_MAX_COUNT", 4) or 0)
+    limit = max_auto_followups()
     if limit and sent_count >= limit:
         return (
             f"Enquiry #{enquiry.get('enquiry_id')} has already been followed up {sent_count} times. "
@@ -1816,7 +1817,7 @@ def board(request: HttpRequest) -> HttpResponse:
             # Why the Follow-up button cannot be used (closed/converted/rejected or limit reached), or ''.
             enquiry["follow_up_blocked"] = _follow_up_stopped_reason(enquiry, summary["count"] if summary else 0)
             if summary:
-                limit = int(getattr(settings, "FOLLOW_UP_MAX_COUNT", 4) or 0)
+                limit = max_auto_followups()
                 summary = {
                     **summary,
                     "limit": limit,

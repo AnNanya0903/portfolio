@@ -97,10 +97,23 @@
             <div class="fw-semibold">{{ a.to_department.name }}{% if a.assigned_to %} · {{ a.assigned_to.get_full_name|default:a.assigned_to.username }}{% endif %}
               <span class="badge text-bg-secondary ms-1">{{ a.get_status_display }}</span>
               {% if a.is_overdue %}<span class="badge text-bg-danger">Overdue</span>{% endif %}</div>
-            <div>{{ a.comment|linebreaksbr }}</div>
+            {% if a.comment %}<div>{{ a.comment|linebreaksbr }}</div>{% endif %}
+            <div class="small text-muted">By {{ a.assigned_by.get_full_name|default:a.assigned_by.username|default:"someone" }} · {{ a.created_at|date:"d M Y, g:i A" }}</div>
             <div class="small text-muted">Priority {{ a.get_priority_display|lower }}{% if a.due_date %} · due {{ a.due_date|date:"d M Y" }}{% endif %}</div>
           </div>
         {% empty %}<div class="text-muted">Not forwarded to any department.</div>{% endfor %}
+        {% if can_forward %}
+        <form method="post" action="{% url 'enquiries:negotiation_forward' enquiry_id %}" class="border-top pt-3 d-flex flex-column gap-2" data-forward-form>
+          {% csrf_token %}
+          <div class="fw-semibold small">Forward to a department</div>
+          <select name="department" class="form-select form-select-sm" required aria-label="Department">
+            <option value="">Choose a department…</option>
+            {% for d in departments %}<option value="{{ d.pk }}"{% if d.pk in open_department_ids %} disabled{% endif %}>{{ d.name }}{% if d.pk in open_department_ids %} (already forwarded){% endif %}</option>{% endfor %}
+          </select>
+          <textarea name="comment" class="form-control form-control-sm" rows="2" aria-label="Note" placeholder="Note for the department (optional)"></textarea>
+          <button class="btn btn-sm btn-primary align-self-start" type="submit"><i class="bi bi-send me-1"></i> Forward</button>
+        </form>
+        {% endif %}
       </div>
     </div>
   </div>
@@ -135,13 +148,13 @@
       <div class="modal-body d-flex flex-column gap-3">
         <div><label class="form-label small" for="fwDepartment">Department <span class="text-danger">*</span></label>
           <select id="fwDepartment" name="department" class="form-select form-select-sm" required>
-            <option value="">Choose…</option>{% for d in departments %}<option value="{{ d.pk }}">{{ d.name }}</option>{% endfor %}</select></div>
+            <option value="">Choose…</option>{% for d in departments %}<option value="{{ d.pk }}"{% if d.pk in open_department_ids %} disabled{% endif %}>{{ d.name }}{% if d.pk in open_department_ids %} (already forwarded){% endif %}</option>{% endfor %}</select></div>
         <div><label class="form-label small" for="fwAssignee">Assign to a person (optional)</label>
           <select id="fwAssignee" name="assigned_to" class="form-select form-select-sm">
             <option value="">Anyone in the department</option>
             {% for m in members %}<option value="{{ m.id }}" data-department="{{ m.department }}">{{ m.name }}</option>{% endfor %}</select></div>
-        <div><label class="form-label small" for="fwComment">Comment <span class="text-danger">*</span></label>
-          <textarea id="fwComment" name="comment" class="form-control form-control-sm" rows="4" required
+        <div><label class="form-label small" for="fwComment">Comment (optional)</label>
+          <textarea id="fwComment" name="comment" class="form-control form-control-sm" rows="4"
             placeholder="What should they do? e.g. Customer says price is higher than current supplier. Prepare a detailed cost breakup sheet and follow up."></textarea></div>
         <div class="row g-2">
           <div class="col"><label class="form-label small" for="fwDue">Due date</label><input id="fwDue" type="date" name="due_date" class="form-control form-control-sm"></div>

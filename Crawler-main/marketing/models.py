@@ -6,6 +6,8 @@ the reason the enquiry was lost, do-not-contact, notes and calls, and the revive
 from django.conf import settings
 from django.db import models
 
+from enquiries.constants import MAX_AUTO_FOLLOWUPS
+
 User = settings.AUTH_USER_MODEL
 
 
@@ -32,7 +34,8 @@ class MarketingLead(models.Model):
     # How the enquiry was lost: "rejected" or "no_response" (no reply after the closing email).
     SOURCE_REJECTED = "rejected"
     SOURCE_NO_RESPONSE = "no_response"
-    SOURCE_CHOICES = ((SOURCE_REJECTED, "Rejected"), (SOURCE_NO_RESPONSE, "No response after 5 reminders"))
+    SOURCE_CHOICES = ((SOURCE_REJECTED, "Rejected"),
+                      (SOURCE_NO_RESPONSE, f"No response after {MAX_AUTO_FOLLOWUPS} reminders"))
     lead_source = models.CharField(max_length=16, choices=SOURCE_CHOICES, blank=True, default="")
     # Why Marketing's automatic emails stopped or are on hold: "replied", "thread_not_found", "bounced".
     FLAG_REPLIED = "replied"

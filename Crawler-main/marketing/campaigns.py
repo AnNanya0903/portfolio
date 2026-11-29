@@ -142,7 +142,9 @@ def build_audience(leads: List[Dict[str, Any]], filters: Mapping[str, Any]) -> D
     for row in rows:
         address = str(row["customer_email"] or "").strip().lower()
         reason = ""
-        if row["stage"] == lost.STAGE_REVIVED:
+        if row["kind"] == lost.FORWARDED:
+            reason = "forwarded from Negotiation: sales is still working on it, it is not lost"
+        elif row["stage"] == lost.STAGE_REVIVED:
             reason = f"already revived as {row['revived_enquiry_id']}"
         elif row["stage"] == lost.STAGE_DO_NOT_CONTACT:
             reason = "Do not contact"

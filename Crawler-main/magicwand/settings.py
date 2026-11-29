@@ -9,6 +9,8 @@ from typing import Optional
 from urllib.parse import urlsplit
 from decouple import config, Csv
 
+from enquiries.constants import MAX_AUTO_FOLLOWUPS
+
 
 def _load_env_from_secret_manager() -> None:
     """Populate environment variables from Google Secret Manager when running in GCP."""
@@ -261,7 +263,7 @@ AI_REPLY_STUB_SIGNATURE = config('AI_REPLY_STUB_SIGNATURE', default="Thanks,\nMa
 
 # Enquiry follow-up emails
 FOLLOW_UP_CONTACT_PHONE = config('FOLLOW_UP_CONTACT_PHONE', default='')  # shown under the signature
-FOLLOW_UP_MAX_COUNT = config('FOLLOW_UP_MAX_COUNT', default=4, cast=int)  # stop after this many sent
+FOLLOW_UP_MAX_COUNT = config('FOLLOW_UP_MAX_COUNT', default=MAX_AUTO_FOLLOWUPS, cast=int)  # stop after this many sent
 FOLLOW_UP_DEFAULT_GAP_DAYS = config('FOLLOW_UP_DEFAULT_GAP_DAYS', default=2, cast=int)
 # Addresses prefilled in CC on every follow-up (comma-separated), e.g. customerservice@avigiri.com.
 FOLLOW_UP_DEFAULT_CC = config('FOLLOW_UP_DEFAULT_CC', default='')

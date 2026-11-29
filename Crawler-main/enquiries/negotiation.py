@@ -9,10 +9,10 @@ from django.contrib.auth import get_user_model
 from django.db.models import Q, QuerySet
 from django.utils import timezone
 
+from dashboard.follow_up_templates import follow_up_count
 from kyc.departments import departments_of
 from kyc.models import Department, UserDepartment
-from magicwand.access import is_super_admin
-from magicwand.user_utils import get_user_primary_email
+from magicwand.access import is_super_admin, user_has_service_access
 
 from .models import (
     EnquiryAssignment, EnquiryAttachment, EnquiryFollowup, EnquiryNegotiation, EnquiryStatusLog, FollowUpNote,
@@ -22,8 +22,8 @@ from .models import (
 logger = logging.getLogger(__name__)
 
 MANAGER_DEPARTMENT = "Top Management"
-# The only people who may forward an enquiry: the CRO (customerservice@), Rabin and APai (the owner).
-FORWARD_EMAILS = frozenset({"rabin@avigiri.com", "customerservice@avigiri.com", "apai@avigiri.com"})
+# Enquiries forwarded to this department are also listed in the Marketing portal (marketing/lost.py).
+MARKETING_DEPARTMENT = "Marketing"
 LOST_REASONS = ("Price too high", "Went with competitor", "No response", "Other")
 OPEN_TASK_STATUSES = (EnquiryAssignment.STATUS_PENDING, EnquiryAssignment.STATUS_IN_PROGRESS)
 STAGE_LABELS = dict(EnquiryNegotiation.STAGE_CHOICES)
@@ -37,10 +37,26 @@ def sees_every_task(user) -> bool:
 
 
 def can_forward(user) -> bool:
-    """Only the CRO, Rabin and APai (the owner) may forward an enquiry to a department, administrators included."""
-    if not getattr(user, "is_authenticated", False):
-        return False
-    return (get_user_primary_email(user) or "").strip().lower() in FORWARD_EMAILS
+    """Anyone signed in with access to the Enquiries module may forward an enquiry to a department."""
+    return user_has_service_access(user, "enquiries")
+
+
+def open_forwards(enquiry_id: str) -> QuerySet:
+    """The enquiry's forwards that their department has not completed yet."""
+    return EnquiryAssignment.objects.filter(enquiry_id=str(enquiry_id), status__in=OPEN_TASK_STATUSES)
+
+
+def marketing_forwards(enquiry_ids: Iterable[str]) -> Dict[str, EnquiryAssignment]:
+    """Each enquiry's forward to Marketing: the open one if there is one, otherwise the latest."""
+    found: Dict[str, EnquiryAssignment] = {}
+    rows = (EnquiryAssignment.objects
+            .filter(enquiry_id__in=list(enquiry_ids), to_department__name__iexact=MARKETING_DEPARTMENT)
+            .select_related("to_department", "assigned_by", "assigned_to").order_by("created_at", "id"))
+    for row in rows:
+        kept = found.get(row.enquiry_id)
+        if kept is None or row.status in OPEN_TASK_STATUSES or kept.status not in OPEN_TASK_STATUSES:
+            found[row.enquiry_id] = row
+    return found
 
 
 def department_members(department: Department) -> List[Any]:
@@ -138,7 +154,7 @@ def timeline(enquiry_id: str) -> List[Dict[str, Any]]:
         target = a.to_department.name + (f" ({_who(a.assigned_to)})" if a.assigned_to else "")
         due = f", due {a.due_date:%d %b %Y}" if a.due_date else ""
         items.append({"at": a.created_at, "kind": "assignment", "icon": "bi-send", "by": _who(a.assigned_by),
-                      "text": f"Forwarded to {target} (priority {a.get_priority_display().lower()}{due})", "detail": a.comment})
+                      "text": f"Forwarded to {target} by {_who(a.assigned_by)} (priority {a.get_priority_display().lower()}{due})", "detail": a.comment})
         if a.completed_at:
             items.append({"at": a.completed_at, "kind": "assignment_done", "icon": "bi-check-circle",
                           "by": _who(a.assigned_to) if a.assigned_to else a.to_department.name,
@@ -150,7 +166,7 @@ def timeline(enquiry_id: str) -> List[Dict[str, Any]]:
                       "detail": f.note + nxt})
     # Every follow-up email (automatic or manual) with its To and CC, and what the automation noted.
     for row in FollowUpSent.objects.filter(enquiry_id=enquiry_id).select_related("sent_by"):
-        what = "Closing email" if row.attempt and row.attempt > 4 else (f"Follow-up {row.attempt}" if row.attempt
+        what = "Closing email" if row.attempt and row.attempt > follow_up_count(row.stage) else (f"Follow-up {row.attempt}" if row.attempt
                                                                          else "Follow-up email")
         portal = "Marketing " if row.stage == "marketing" else ""
         state = {FollowUpSent.STATUS_SENT: "sent", FollowUpSent.STATUS_DRY_RUN: "dry-run (not sent)",

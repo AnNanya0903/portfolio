@@ -8,6 +8,7 @@
              padding: 2px 8px; border-radius: 999px; white-space: nowrap; }
   .mk-chip--rejected { background: #fef2f2; color: #b91c1c; }
   .mk-chip--no_response { background: #f1f5f9; color: #475569; }
+  .mk-chip--forwarded { background: #eff6ff; color: #1d4ed8; }
   .mk-chip--ready { background: #ecfdf5; color: #047857; }
   .mk-chip--do_not_contact { background: #f1f5f9; color: #334155; text-decoration: line-through; }
   .mk-chip--revived { background: #eff6ff; color: #1d4ed8; }
@@ -27,6 +28,7 @@
     <h2 class="page-title mb-1">{{ row.customer_name|default:"Name not recorded" }}</h2>
     <div class="d-flex flex-wrap gap-2 align-items-center">
       <span class="mk-chip mk-chip--{{ row.kind }}" data-lead-source="{{ row.kind }}">{{ row.source_badge }}</span>
+      {% if row.forward and not is_forwarded_only %}<span class="mk-chip mk-chip--forwarded" data-forwarded>{{ row.forward_label }}</span>{% endif %}
       <span class="mk-chip mk-chip--{{ row.stage }}">{{ row.stage_label }}</span>
       <span class="mk-muted">Enquiry {{ row.enquiry_id }}{% if row.subject %} · {{ row.subject }}{% endif %}</span>
     </div>
@@ -52,7 +54,7 @@
 <div class="row g-4">
   <div class="col-lg-5">
     <div class="card border-0 shadow-sm mb-4">
-      <div class="card-header bg-white py-3 border-bottom"><h6 class="mb-0">What was lost</h6></div>
+      <div class="card-header bg-white py-3 border-bottom"><h6 class="mb-0">{% if is_forwarded_only %}Enquiry{% else %}What was lost{% endif %}</h6></div>
       <div class="card-body">
         <form method="post" class="mb-3">
           {% csrf_token %}
@@ -83,7 +85,10 @@
           <dt>Quoted price</dt><dd>{{ row.price|default:"—" }}</dd>
           <dt>Salesperson</dt><dd>{{ row.assigned_to|default:"—" }}</dd>
           <dt>Enquiry received</dt><dd>{{ row.received_on|date:"d M Y"|default:"—" }}</dd>
-          <dt>Lost on</dt><dd>{{ row.lost_on|date:"d M Y"|default:"—" }}</dd>
+          {% if not is_forwarded_only %}<dt>Lost on</dt><dd>{{ row.lost_on|date:"d M Y"|default:"—" }}</dd>{% endif %}
+          {% if row.forward %}<dt>Forwarded</dt><dd>{{ row.forward.created_at|date:"d M Y" }} by {{ row.forward.assigned_by.get_full_name|default:row.forward.assigned_by.username|default:"someone" }} · {{ row.forward.get_status_display }}
+            {% if row.forward.comment %}<div>{{ row.forward.comment|linebreaksbr }}</div>{% endif %}
+            <div class="mk-muted">Update the task in <a href="{% url 'enquiries:tasks' %}">Pending Tasks</a>.</div></dd>{% endif %}
           <dt>Follow-ups sent</dt><dd>{{ row.follow_up_count }}</dd>
           {% if row.last_follow_up %}<dt>Last follow-up</dt><dd>{{ row.last_follow_up|date:"d M Y" }} ({{ row.last_follow_up_type }})</dd>{% endif %}
           {% if row.auto_follow_up %}<dt>Automatic follow-ups</dt><dd data-auto-follow-up="{{ row.auto_follow_up.state }}">{{ row.auto_follow_up.label }}
@@ -100,6 +105,7 @@
       </div>
     </div>
 
+    {% if not is_forwarded_only %}
     <div class="card border-0 shadow-sm mb-4">
       <div class="card-header bg-white py-3 border-bottom"><h6 class="mb-0">Reason lost</h6></div>
       <div class="card-body">
@@ -139,9 +145,11 @@
       </div>
     </div>
 
+    {% endif %}
     <div class="card border-0 shadow-sm mb-4">
-      <div class="card-header bg-white py-3 border-bottom"><h6 class="mb-0">Win back</h6></div>
+      <div class="card-header bg-white py-3 border-bottom"><h6 class="mb-0">{% if is_forwarded_only %}Do not contact{% else %}Win back{% endif %}</h6></div>
       <div class="card-body">
+        {% if not is_forwarded_only %}
         {% if row.stage != 'revived' %}
           <form method="post" class="mb-3"
                 onsubmit="return confirm('Set enquiry {{ row.enquiry_id }} to Accepted? It will leave Marketing and continue in the Enquiries portal.');">
@@ -188,6 +196,7 @@
         {% endif %}
 
         <hr>
+        {% endif %}
         <form method="post" class="d-flex align-items-center justify-content-between gap-2">
           {% csrf_token %}
           <input type="hidden" name="action" value="toggle_do_not_contact">
