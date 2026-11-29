@@ -83,6 +83,16 @@ class DailyViewTests(TestCase):
         self.assertTrue(ag["chart"]["standard"])
         self.assertEqual(len(ag["chart"]["lines"]), 4)
 
+    def test_each_batch_has_its_own_colour_and_partials_are_not_drawn(self) -> None:
+        ag = next(s for s in self.day["sections"] if s["compound"] == "AG-7020")
+        self.assertEqual(len({line["colour"] for line in ag["lines"]}), 4)
+        first = self.day["batches"][0]
+        first.is_partial = True
+        first.save(update_fields=["is_partial"])
+        drawn = [line["id"] for s in iot_daily.build_day(MACHINE, DAY)["sections"] for line in s["lines"]]
+        self.assertNotIn(first.pk, drawn)
+        self.assertEqual(len(drawn), 7)
+
     def test_timeline_covers_the_day(self) -> None:
         pieces = self.day["timeline"]["pieces"]
         states = [piece["state"] for piece in pieces]

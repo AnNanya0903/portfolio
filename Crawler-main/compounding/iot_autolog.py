@@ -200,7 +200,8 @@ def sync_logs(machine_id: str, start: datetime, end: datetime) -> Dict[str, int]
             batch.log_run = None
             batch.save(update_fields=["log_run", "updated_at"])
 
-    loggable = [b for b in batches if not b.is_partial and not b.log_suppressed]
+    # A deleted entry only stops the auto-log recreating it; a person's own entry may still take the batch.
+    loggable = [b for b in batches if not b.is_partial]
     finished = [b for b in loggable if not b.is_open]
 
     def taken() -> set:
@@ -226,7 +227,8 @@ def sync_logs(machine_id: str, start: datetime, end: datetime) -> Dict[str, int]
     pairs = sorted(
         ((_overlap(run, batch), run.pk, batch.pk, run, batch)
          for run in runs if run.pk not in linked
-         for batch in loggable if batch.log_run_id is None),
+         for batch in loggable
+         if batch.log_run_id is None and not (batch.log_suppressed and run.source == Run.SOURCE_AUTO)),
         key=lambda item: (-item[0], item[1], item[2]),
     )
     used_runs: set = set()
@@ -234,8 +236,8 @@ def sync_logs(machine_id: str, start: datetime, end: datetime) -> Dict[str, int]
     for seconds, run_id, batch_id, run, batch in pairs:
         if seconds <= 0 or run_id in used_runs or batch_id in used_batches:
             continue
-        batch.log_run = run
-        batch.save(update_fields=["log_run", "updated_at"])
+        batch.log_run, batch.log_suppressed = run, False
+        batch.save(update_fields=["log_run", "log_suppressed", "updated_at"])
         used_runs.add(run_id)
         used_batches.add(batch_id)
 
@@ -243,6 +245,8 @@ def sync_logs(machine_id: str, start: datetime, end: datetime) -> Dict[str, int]
     created = 0
     for batch in finished:
         if batch.log_run_id is None:
+            if batch.log_suppressed:
+                continue
             _create_auto(batch)
             created += 1
         else:

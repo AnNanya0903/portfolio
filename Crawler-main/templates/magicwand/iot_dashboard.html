@@ -325,6 +325,8 @@
             // Batches & variations: per-compound overlay charts, refreshed every 30 s while today is shown.
             const dailyBody = document.getElementById("iotDailyBody");
             const dailyCharts = [];
+            // Batches hidden from a legend stay hidden when the live view redraws.
+            const hiddenLines = new Set();
             function drawDailyCharts() {
               if (!dailyBody || typeof Chart === "undefined") return;
               dailyCharts.splice(0).forEach((chart) => chart.destroy());
@@ -349,6 +351,8 @@
                   data: line.curve.map((y, i) => ({ x: i * line.step, y })),
                   borderColor: line.colour, borderWidth: line.result === "ok" ? 1 : 1.8, pointRadius: 0, fill: false,
                   order: line.result === "ok" ? 2 : 1,
+                  backgroundColor: line.colour,
+                  hidden: hiddenLines.has(`${canvas.dataset.dailyChart}|${line.id}`),
                 }));
                 const chart = new Chart(canvas, {
                   type: "line",
@@ -357,7 +361,18 @@
                     responsive: true, maintainAspectRatio: false, animation: false, parsing: false,
                     interaction: { mode: "nearest", intersect: false },
                     plugins: {
-                      legend: { display: false },
+                      legend: {
+                        position: "bottom",
+                        labels: { color: text, boxWidth: 12, boxHeight: 12, filter: (item) => item.text !== "Band lower" },
+                        onClick: (event, item, legend) => {
+                          const index = item.datasetIndex;
+                          const id = legend.chart.data.datasets[index].batchId;
+                          const show = !legend.chart.isDatasetVisible(index);
+                          legend.chart.setDatasetVisibility(index, show);
+                          if (id) hiddenLines[show ? "delete" : "add"](`${canvas.dataset.dailyChart}|${id}`);
+                          legend.chart.update();
+                        },
+                      },
                       tooltip: { filter: (item) => item.dataset.batchId, callbacks: { title: (items) => items.length ? fmt(items[0].parsed.x) + " after loading" : "", label: (item) => `${item.dataset.label}: ${item.parsed.y.toFixed(0)} A` } },
                     },
                     scales: {

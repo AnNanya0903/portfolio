@@ -53,7 +53,7 @@
     </span>
   </div>
   {% if section.chart.lines %}
-  <div style="height: 260px;"><canvas data-daily-chart="{{ section.chart_id }}" role="img" aria-label="{{ section.compound }} batches over the standard band"></canvas></div>
+  <div style="height: 340px;"><canvas data-daily-chart="{{ section.chart_id }}" role="img" aria-label="{{ section.compound }} batches over the standard band"></canvas></div>
   {{ section.chart|json_script:section.chart_id }}
   {% endif %}
   <div class="table-responsive mt-2">

@@ -23,6 +23,11 @@ RESULT_TONES = {
     "": "secondary",
 }
 # Line colours on the overlay chart: OK grey-green, Variation amber, Major red.
+# One colour per batch on the overlay chart (no amber or red: those mean variation / major variation).
+BATCH_PALETTE = [
+    "#0d6efd", "#198754", "#6f42c1", "#0dcaf0", "#d63384", "#795548", "#20c997", "#3949ab",
+    "#9e9d24", "#00838f", "#8e24aa", "#546e7a",
+]
 RESULT_COLOURS = {
     DetectedBatch.RESULT_OK: "#6c9a7b",
     DetectedBatch.RESULT_VARIATION: "#f0a500",
@@ -102,14 +107,19 @@ def build_day(machine_id: str, day: date) -> Dict[str, Any]:
             section["minutes"].append(batch.duration_s / 60)
             if batch.energy_kwh is not None:
                 section["kwh"].append(batch.energy_kwh)
-        if batch.curve:
+        # A partial batch's start is unknown, so its shape cannot be lined up with the others.
+        if batch.curve and not batch.is_partial:
             section["lines"].append({
                 "id": batch.pk,
                 "label": f"#{index} {row['start']}–{row['end']}",
                 "step": batch.curve_step_s,
                 "curve": batch.curve,
                 "result": row["result"],
-                "colour": RESULT_COLOURS.get(batch.result, "#8a94a6") if not batch.is_open else "#0dcaf0",
+                "colour": (
+                    RESULT_COLOURS[batch.result]
+                    if batch.result in (DetectedBatch.RESULT_VARIATION, DetectedBatch.RESULT_MAJOR)
+                    else BATCH_PALETTE[len(section["lines"]) % len(BATCH_PALETTE)]
+                ),
             })
 
     compound_order = list(sections)

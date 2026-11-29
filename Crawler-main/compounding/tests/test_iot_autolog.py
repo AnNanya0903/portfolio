@@ -165,6 +165,18 @@ class AutoLogTests(TestCase):
         self.detect()
         self.assertEqual(Run.objects.count(), 5)
 
+    def test_a_deleted_batch_can_be_logged_again_by_hand(self) -> None:
+        self.detect()
+        run = Run.objects.order_by("started_at").first()
+        self.client.force_login(user_with(["compounding_planning"], "supervisor3"))
+        self.client.post(reverse("compounding:iot_run_delete", args=[run.pk]), {"confirm_delete": "1"})
+        again = self.manual("07:45", "07:58")
+        self.detect()
+        again.refresh_from_db()
+        self.assertEqual(again.flag, "")
+        self.assertEqual(again.started_at, again.detected_batch.start_at)
+        self.assertEqual(Run.objects.count(), 6)
+
     def test_edit_sets_quality_but_not_times(self) -> None:
         self.detect()
         run = Run.objects.order_by("started_at").last()
