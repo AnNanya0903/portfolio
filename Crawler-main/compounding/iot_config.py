@@ -50,7 +50,7 @@ def batch_end_sustain_s() -> int:
 
 def min_spike_gap_s() -> int:
     """A surge this soon after a loading spike is part of the same batch (a dip, then the rubber re-gripping)."""
-    return _int("IOT_SEG_MIN_SPIKE_GAP_S", 780)
+    return _int("IOT_SEG_MIN_SPIKE_GAP_S", 720)
 
 
 def min_state_s() -> int:

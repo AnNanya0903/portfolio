@@ -25,10 +25,10 @@ DAY = date(2026, 11, 28)
 
 
 def dip_and_surge(t: int, duration: int) -> float:
-    """One batch with a one-minute dip 11 minutes in, followed by a surge above 90 A."""
-    if 660 <= t < 720:
+    """One batch with a one-minute dip 10 minutes in, followed by a surge above 90 A 11 minutes in."""
+    if 600 <= t < 660:
         return 39.0
-    if 720 <= t < 780:
+    if 660 <= t < 720:
         return 105.0
     return ag7020(t, duration)
 
@@ -43,6 +43,13 @@ class DetectionTests(TestCase):
         self.assertEqual(len(batches), 3)
         for segment, start in zip(batches, ("09:23", "09:42", "10:00")):
             self.assertLess(abs(segment.start_ts - ist_ms(start, DAY)), 90_000)
+
+    def test_twelve_minute_night_batches_are_not_merged(self) -> None:
+        plan = [(idle, "00:20", "00:24"), (ag7020, "00:24", "00:36:30"), (ag7020, "00:36:30", "00:51"),
+                (idle, "00:51", "00:56")]
+        rows = [{"ts_ms": p["ts"], "avg_current": p["raw"]["avg_current"]} for p in build_payloads(plan, day=DAY)]
+        batches = [s for s in iot_segments.segment_samples(rows, machine_id=MACHINE) if s.state == "batch"]
+        self.assertEqual(len(batches), 2)
 
     def test_catch_up_detects_past_days_once(self) -> None:
         plan = [(idle, "09:00", "09:10"), (ag7020, "09:10", "09:28"), (idle, "09:28", "09:35")]

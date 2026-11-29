@@ -6,7 +6,7 @@ Rules, on a centred 30 s rolling mean of avg_current (all thresholds in iot_conf
            last point below 60 A before that rise. This starts a new batch even if the mill never went idle.
     END    just before the next loading spike (or where the mill began idling right before it), or when the
            mean stays below 45 A for 120 s (idle / off). Shorter dips stay inside the batch.
-    A surge less than IOT_SEG_MIN_SPIKE_GAP_S (13 min) after a loading spike is part of the same batch.
+    A surge less than IOT_SEG_MIN_SPIKE_GAP_S (12 min) after a loading spike is part of the same batch.
     Stretches shorter than MIN_BATCH_SECONDS (8 min) are not batches. Work already running when the data begins is "partial - start unknown".
 
 Telemetry gaps become "no_data" segments. Consecutive segments cover the data without gaps.
